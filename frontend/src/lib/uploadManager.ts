@@ -34,6 +34,7 @@ const subscribers = new Set<() => void>();
 // cached and only rebuilt here, inside notify(), never inside the snapshot
 // getter itself (which React may call on every render).
 let listSnapshot: UploadTask[] = [];
+let uploadSeq = 0;
 
 function notify() {
   listSnapshot = Array.from(tasks.values()).sort((a, b) => b.startedAt - a.startedAt);
@@ -95,7 +96,10 @@ export function startUpload<T = { created: number; errors: { row: number; error:
       if (t.slot === opts.slot) tasks.delete(taskId);
     }
   }
-  const id = crypto.randomUUID();
+  // Not crypto.randomUUID(): browsers only expose it on HTTPS/localhost, and
+  // the server is plain http://<LAN IP> - there it threw, so picking a file
+  // silently did nothing. The id only has to be unique within this tab.
+  const id = `upload-${Date.now()}-${++uploadSeq}`;
   tasks.set(id, { id, label: opts.label, slot: opts.slot, status: "uploading", progress: 0, startedAt: Date.now() });
   notify();
 
