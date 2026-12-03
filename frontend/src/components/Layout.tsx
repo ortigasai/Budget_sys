@@ -2,7 +2,7 @@ import { useFinalizationViewScope } from "../lib/finalizationScope";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, downloadFile, type BudgetRequest, type Department } from "../api/client";
+import { api, downloadFile, downloadErrorMessage, type BudgetRequest, type Department } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { SBU_TYPES } from "./SbuTypeSwitch";
 import { RoleSwitcher } from "./RoleSwitcher";
@@ -197,8 +197,8 @@ function ManpowerSubMenu() {
       <button
         type="button"
         onClick={() =>
-          downloadFile(`/manpower/headcount-salary-template?fiscalYear=${MANPOWER_FISCAL_YEAR}`, `headcount-salary-template-${MANPOWER_FISCAL_YEAR}.xlsx`).catch(() =>
-            setUploadStatus({ ok: false, message: "Failed to download the template." })
+          downloadFile(`/manpower/headcount-salary-template?fiscalYear=${MANPOWER_FISCAL_YEAR}`, `headcount-salary-template-${MANPOWER_FISCAL_YEAR}.xlsx`).catch((e) =>
+            setUploadStatus({ ok: false, message: downloadErrorMessage(e, "Failed to download the template.") })
           )
         }
         className={`border-0 bg-transparent ${subLinkClass(false)}`}

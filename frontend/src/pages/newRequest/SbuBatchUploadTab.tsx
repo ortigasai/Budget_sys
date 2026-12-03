@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../context/AuthContext";
 import { sfSbus } from "../../lib/groupScope";
-import { api, downloadFile, SBU_OPTIONS, type DoeBatchDetail, type RequestCategory, type Sbu } from "../../api/client";
+import { api, downloadFile, downloadErrorMessage, SBU_OPTIONS, type DoeBatchDetail, type RequestCategory, type Sbu } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
 import { SectionLabel } from "../../components/TabBar";
 import { StatusBadge } from "../../components/StatusBadge";
@@ -155,7 +155,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
             <button
               type="button"
               disabled={!sbu}
-              onClick={() => downloadFile(`/budget-requests/sap-template-blank?requestCategory=${category}&sbu=${sbu}&fiscalYear=${FISCAL_YEAR}`, `SAP Upload Template - ${category}-${sbu} - ${FISCAL_YEAR}.xlsx`).catch(() => setError("Failed to download the template."))}
+              onClick={() => downloadFile(`/budget-requests/sap-template-blank?requestCategory=${category}&sbu=${sbu}&fiscalYear=${FISCAL_YEAR}`, `SAP Upload Template - ${category}-${sbu} - ${FISCAL_YEAR}.xlsx`).catch((e) => setError(downloadErrorMessage(e, "Failed to download the template.")))}
               className={`rounded-md border px-4 py-2 text-sm font-medium ${sbu ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "cursor-not-allowed border-slate-200 text-slate-400"}`}
             >
               Open Template

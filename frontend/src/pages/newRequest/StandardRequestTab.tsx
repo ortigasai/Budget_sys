@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ApproverPicker } from "../../components/ApproverPicker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { api, downloadFile, type BudgetRequest, type EmployeeOption, type ExpenseLineItem, type ExtraField, type MobilePhonePolicyTier, type RequestCategory } from "../../api/client";
+import { api, downloadFile, downloadErrorMessage, type BudgetRequest, type EmployeeOption, type ExpenseLineItem, type ExtraField, type MobilePhonePolicyTier, type RequestCategory } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader } from "../../components/PageHeader";
 import { SearchableSelect } from "../../components/SearchableSelect";
@@ -441,8 +441,8 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
         <button
           type="button"
           onClick={() =>
-            downloadFile(`/budget-requests/bulk-upload/template?category=${requestCategory}&fiscalYear=${FISCAL_YEAR}`, `budget-request-template-${requestCategory.toLowerCase()}-${FISCAL_YEAR}.xlsx`).catch(() =>
-              setTemplateError("Failed to download the template.")
+            downloadFile(`/budget-requests/bulk-upload/template?category=${requestCategory}&fiscalYear=${FISCAL_YEAR}`, `budget-request-template-${requestCategory.toLowerCase()}-${FISCAL_YEAR}.xlsx`).catch((e) =>
+              setTemplateError(downloadErrorMessage(e, "Failed to download the template."))
             )
           }
           className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"

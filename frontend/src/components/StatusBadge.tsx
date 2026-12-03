@@ -97,9 +97,9 @@ const STAGE_COLORS: Record<string, string> = {
   REVENUE_BCA_HEAD_REVIEW: "bg-purple-100 text-purple-700",
 };
 
-export function StatusBadge({ stage }: { stage: string }) {
+export function StatusBadge({ stage, className = "" }: { stage: string; className?: string }) {
   return (
-    <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STAGE_COLORS[stage] ?? "bg-slate-100"}`}>
+    <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STAGE_COLORS[stage] ?? "bg-slate-100"} ${className}`}>
       {STAGE_LABELS[stage] ?? stage}
     </span>
   );

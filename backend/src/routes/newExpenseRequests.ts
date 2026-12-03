@@ -84,6 +84,10 @@ newExpenseRequestsRouter.post(
         glAccount: z.string().trim().min(1, "Enter the GL Account."),
         costCenter: z.string().trim().min(1, "Enter the Cost Center."),
         ownerDepartmentId: z.string().min(1, "Pick the owning department."),
+        // Departments that can see/budget it - empty means every department
+        // (the owning department always sees it). Same as the workbook's
+        // "Visible Only To" column.
+        visibleToDepartmentIds: z.array(z.string().min(1)).optional(),
         description: z.string().trim().optional(),
         note: z.string().trim().optional(),
       })
@@ -91,6 +95,11 @@ newExpenseRequestsRouter.post(
     const request = await prisma.newExpenseRequest.findUniqueOrThrow({ where: { id: req.params.id } });
     if (request.status !== "PENDING") throw new HttpError(409, "This request has already been decided.");
     const owner = await prisma.department.findUniqueOrThrow({ where: { id: body.ownerDepartmentId } });
+    const visibleToDepartmentIds = [...new Set(body.visibleToDepartmentIds ?? [])];
+    if (visibleToDepartmentIds.length > 0) {
+      const found = await prisma.department.count({ where: { id: { in: visibleToDepartmentIds } } });
+      if (found !== visibleToDepartmentIds.length) throw new HttpError(400, "One of the visibility departments no longer exists.");
+    }
 
     const id = buildExpenseLineItemId(body.category, body.name, null);
     if (await prisma.expenseLineItem.findUnique({ where: { id } })) {
@@ -112,6 +121,8 @@ newExpenseRequestsRouter.post(
           glAccount: body.glAccount,
           costCenter: body.costCenter,
           ownerDepartmentId: owner.id,
+          visibleToDepartmentId: visibleToDepartmentIds[0] ?? null,
+          ...(visibleToDepartmentIds.length > 0 ? { visibleToDepartments: { create: visibleToDepartmentIds.map((departmentId) => ({ departmentId })) } } : {}),
           isCustom: true,
           status: "STANDARD",
           budgetCode,

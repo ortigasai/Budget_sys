@@ -60,6 +60,8 @@ function ReviewForm({ request, onDone }: { request: NewExpenseRequest; onDone: (
   const [glAccount, setGlAccount] = useState("");
   const [costCenter, setCostCenter] = useState("");
   const [ownerDepartmentId, setOwnerDepartmentId] = useState("");
+  // Empty = visible to every department.
+  const [visibleToDepartmentIds, setVisibleToDepartmentIds] = useState<string[]>([]);
   const [description, setDescription] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +83,7 @@ function ReviewForm({ request, onDone }: { request: NewExpenseRequest; onDone: (
   };
   const approve = useMutation({
     mutationFn: async () =>
-      (await api.post(`/new-expense-requests/${request.id}/approve`, { name, category, glAccount, costCenter, ownerDepartmentId, description: description || undefined, note: note || undefined })).data,
+      (await api.post(`/new-expense-requests/${request.id}/approve`, { name, category, glAccount, costCenter, ownerDepartmentId, visibleToDepartmentIds, description: description || undefined, note: note || undefined })).data,
     onSuccess: done,
     onError: (err: any) => setError(err.response?.data?.error ?? "Couldn't approve it."),
   });
@@ -124,6 +126,34 @@ function ReviewForm({ request, onDone }: { request: NewExpenseRequest; onDone: (
           <label className={label}>Owning (centralized) department *</label>
           <div className="mt-1">
             <SearchableSelect placeholder="Select a department…" options={departments.map((d) => ({ value: d.id, label: d.name }))} value={ownerDepartmentId} onChange={setOwnerDepartmentId} />
+          </div>
+        </div>
+        <div className="sm:col-span-2">
+          <label className={label}>Department visibility</label>
+          <div className="mt-1">
+            <SearchableSelect
+              placeholder={visibleToDepartmentIds.length ? "Add another department…" : "Everyone - select a department to limit it…"}
+              options={departments.filter((d) => !visibleToDepartmentIds.includes(d.id)).map((d) => ({ value: d.id, label: d.name }))}
+              value=""
+              onChange={(id) => id && setVisibleToDepartmentIds((ids) => (ids.includes(id) ? ids : [...ids, id]))}
+            />
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {visibleToDepartmentIds.length === 0 ? (
+              <span className="text-xs text-slate-500">Visible to every department.</span>
+            ) : (
+              <>
+                {visibleToDepartmentIds.map((id) => (
+                  <span key={id} className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-xs text-sky-800 ring-1 ring-sky-200">
+                    {departments.find((d) => d.id === id)?.name ?? id}
+                    <button type="button" onClick={() => setVisibleToDepartmentIds((ids) => ids.filter((x) => x !== id))} className="text-sky-500 hover:text-sky-800" aria-label="Remove">
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <span className="text-xs text-slate-500">Only these departments (and the owning department) will see it.</span>
+              </>
+            )}
           </div>
         </div>
         <div className="sm:col-span-2">

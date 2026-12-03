@@ -55,7 +55,25 @@ for (const instance of [api, api2]) {
 // then hands the browser a save via a throwaway object URL - the server's
 // own Content-Disposition filename is preferred over the caller's fallback.
 export async function downloadFile(path: string, fallbackFilename: string) {
-  const res = await api.get(path, { responseType: "blob" });
+  let res;
+  try {
+    res = await api.get(path, { responseType: "blob" });
+  } catch (err) {
+    // With responseType "blob" the server's JSON error ({ error: "..." })
+    // arrives as a Blob too - read it so callers can show the real reason
+    // (e.g. "Your account has no assigned department.") instead of a
+    // generic "Failed to download".
+    const data = axios.isAxiosError(err) ? err.response?.data : undefined;
+    if (data instanceof Blob) {
+      try {
+        const message = JSON.parse(await data.text())?.error;
+        if (typeof message === "string" && message) throw new DownloadError(message);
+      } catch (parseErr) {
+        if (parseErr instanceof DownloadError) throw parseErr;
+      }
+    }
+    throw err;
+  }
   const disposition = res.headers["content-disposition"] as string | undefined;
   const filename = disposition?.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/)?.[1] ?? fallbackFilename;
   const blobUrl = URL.createObjectURL(res.data as Blob);
@@ -66,6 +84,15 @@ export async function downloadFile(path: string, fallbackFilename: string) {
   a.click();
   a.remove();
   URL.revokeObjectURL(blobUrl);
+}
+
+// A download the server refused, carrying its own explanation.
+export class DownloadError extends Error {}
+
+// The message to show for a failed downloadFile: the server's reason when it
+// gave one, otherwise the caller's generic fallback.
+export function downloadErrorMessage(err: unknown, fallback: string) {
+  return err instanceof DownloadError ? err.message : fallback;
 }
 
 export interface RoleAssignmentSummary {

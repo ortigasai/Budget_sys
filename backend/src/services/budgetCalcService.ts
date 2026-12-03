@@ -1,4 +1,4 @@
-import { RequestStage } from "@prisma/client";
+import { RequestCategory, RequestStage } from "@prisma/client";
 import { prisma } from "../prisma";
 
 // Stages that count as "approved" for the purposes of the Remaining
@@ -86,15 +86,24 @@ function requestNetAmount(req: { proposedAmount: number; budgetCutAmount: number
  * since a Requesting department's spend draws against the centralized
  * unit's pool for that GL category (spec §1.2 scope).
  */
+// GAE requests only: NPC projects (and SBU-template categories) can be
+// filed against a line item a centralized department owns, but they have
+// their own budget (the NPC Board-Approved Budget per SBU) and must not eat
+// into the GAE cap.
+export function poolConsumingWhere(departmentId: string, fiscalYear: number) {
+  return {
+    fiscalYear,
+    requestCategory: RequestCategory.GAE,
+    expenseLineItem: { ownerDepartmentId: departmentId },
+    currentStage: { in: POOL_CONSUMING_STAGES },
+  };
+}
+
 export async function computeRemainingPool(departmentId: string, fiscalYear: number) {
   const cap = await computeDepartmentalCap(departmentId, fiscalYear);
 
   const requests = await prisma.budgetRequest.findMany({
-    where: {
-      fiscalYear,
-      expenseLineItem: { ownerDepartmentId: departmentId },
-      currentStage: { in: POOL_CONSUMING_STAGES },
-    },
+    where: poolConsumingWhere(departmentId, fiscalYear),
     select: { proposedAmount: true, budgetCutAmount: true },
   });
 
@@ -109,11 +118,7 @@ export async function computeRemainingPool(departmentId: string, fiscalYear: num
 // reviewer can see exactly what's consuming their department's pool.
 export async function listPoolConsumingRequests(departmentId: string, fiscalYear: number) {
   return prisma.budgetRequest.findMany({
-    where: {
-      fiscalYear,
-      expenseLineItem: { ownerDepartmentId: departmentId },
-      currentStage: { in: POOL_CONSUMING_STAGES },
-    },
+    where: poolConsumingWhere(departmentId, fiscalYear),
     include: {
       expenseLineItem: true,
       department: true,

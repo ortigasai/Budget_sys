@@ -42,20 +42,32 @@ export function PortalRequestsList({ departmentId, fiscalYear }: { departmentId:
 
 // The table itself, also used by the Budget Officer's all-departments
 // drill-down (TotalPortalRequestsPage).
-export function PortalRequestsTable({ requests }: { requests: PoolConsumingRequest[] }) {
+export function PortalRequestsTable({ requests, itemHeader = "Expense Line Item" }: { requests: PoolConsumingRequest[]; itemHeader?: string }) {
   const total = requests.reduce((sum, r) => sum + Math.max(0, r.proposedAmount - r.budgetCutAmount), 0);
 
   return (
     <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-      <table className="w-full text-sm">
+      {/* Fixed column widths, so stacked tables (one per department on the
+          all-departments drill-down) line up with each other. Long values
+          wrap; the justification is cut to one line (full text on hover). */}
+      <table className="w-full min-w-[1200px] table-fixed text-sm">
+        <colgroup>
+          <col className="w-[18%]" />
+          <col className="w-[18%]" />
+          <col className="w-[14%]" />
+          <col className="w-[20%]" />
+          <col className="w-[9%]" />
+          <col />
+          <col className="w-[5%]" />
+        </colgroup>
         <thead className="bg-emerald-50 text-left text-xs tracking-wide text-emerald-800">
           <tr>
-            <th className="whitespace-nowrap px-3 py-2">Expense Line Item</th>
-            <th className="whitespace-nowrap px-3 py-2">Originating Department</th>
-            <th className="whitespace-nowrap px-3 py-2">Requested By</th>
-            <th className="whitespace-nowrap px-3 py-2">Stage</th>
-            <th className="whitespace-nowrap px-3 py-2">Amount</th>
-            <th className="whitespace-nowrap px-3 py-2">Justification</th>
+            <th className="px-3 py-2">{itemHeader}</th>
+            <th className="px-3 py-2">Originating Department</th>
+            <th className="px-3 py-2">Requested By</th>
+            <th className="px-3 py-2">Stage</th>
+            <th className="px-3 py-2 text-right">Amount</th>
+            <th className="px-3 py-2">Justification</th>
             <th className="px-3 py-2" />
           </tr>
         </thead>
@@ -63,15 +75,15 @@ export function PortalRequestsTable({ requests }: { requests: PoolConsumingReque
           {requests.map((r) => {
             const net = Math.max(0, r.proposedAmount - r.budgetCutAmount);
             return (
-              <tr key={r.id} className="border-t border-slate-100">
-                <td className="whitespace-nowrap px-3 py-2">{r.expenseLineItem.name}</td>
-                <td className="whitespace-nowrap px-3 py-2">{r.department.name}</td>
-                <td className="whitespace-nowrap px-3 py-2">{r.createdBy.name}</td>
+              <tr key={r.id} className="border-t border-slate-100 align-top">
+                <td className="break-words px-3 py-2">{r.expenseLineItem.name}</td>
+                <td className="break-words px-3 py-2">{r.department.name}</td>
+                <td className="break-words px-3 py-2">{r.createdBy.name}</td>
                 <td className="whitespace-nowrap px-3 py-2">
                   <StatusBadge stage={r.currentStage} />
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 font-medium">{peso(net)}</td>
-                <td className="max-w-xs truncate px-3 py-2 text-slate-500" title={r.businessJustification}>
+                <td className="whitespace-nowrap px-3 py-2 text-right font-medium">{peso(net)}</td>
+                <td className="truncate px-3 py-2 text-slate-500" title={r.businessJustification}>
                   {r.businessJustification}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 text-right">
@@ -88,7 +100,7 @@ export function PortalRequestsTable({ requests }: { requests: PoolConsumingReque
             <td className="px-3 py-2" colSpan={4}>
               Total
             </td>
-            <td className="px-3 py-2">{peso(total)}</td>
+            <td className="whitespace-nowrap px-3 py-2 text-right">{peso(total)}</td>
             <td className="px-3 py-2" colSpan={2} />
           </tr>
         </tfoot>

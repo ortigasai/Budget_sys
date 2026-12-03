@@ -5,7 +5,7 @@ import { useColumnFilters } from "../lib/useColumnFilters";
 import { useTableSort } from "../lib/useTableSort";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, downloadFile, type Department, type RequestCategory } from "../api/client";
+import { api, downloadFile, downloadErrorMessage, type Department, type RequestCategory } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { StatusBadge } from "../components/StatusBadge";
 import { PageHeader } from "../components/PageHeader";
@@ -860,8 +860,8 @@ export function ForecastPage() {
             <button
               type="button"
               onClick={() =>
-                downloadFile(`/forecast/${effectiveDeptId}/template?category=${category}`, `forecast-template-${String(category).toLowerCase()}.xlsx`).catch(() =>
-                  setUploadStatus({ ok: false, message: "Failed to download the template." })
+                downloadFile(`/forecast/${effectiveDeptId}/template?category=${category}`, `forecast-template-${String(category).toLowerCase()}.xlsx`).catch((e) =>
+                  setUploadStatus({ ok: false, message: downloadErrorMessage(e, "Failed to download the template.") })
                 )
               }
               className="rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100"

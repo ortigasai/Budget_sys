@@ -3,7 +3,7 @@ import { ApproverPicker } from "../../components/ApproverPicker";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { npcGroupSbus } from "../../lib/groupScope";
-import { api, api2, downloadFile, type CcGlOptions, NPC_LOCATION_OPTIONS, NPC_SBU_OPTIONS, type BudgetRequest, type NpcLocation, type NpcSbu } from "../../api/client";
+import { api, api2, downloadFile, downloadErrorMessage, type CcGlOptions, NPC_LOCATION_OPTIONS, NPC_SBU_OPTIONS, type BudgetRequest, type NpcLocation, type NpcSbu } from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
 import { PageHeader } from "../../components/PageHeader";
 import { SearchableSelect } from "../../components/SearchableSelect";
@@ -177,8 +177,8 @@ export function NpcRequestTab({ subtitle }: { subtitle: string }) {
           type="button"
           disabled={!npcSbu}
           onClick={() =>
-            downloadFile(`/budget-requests/npc-template?npcSbu=${npcSbu}&fiscalYear=${FISCAL_YEAR}`, `npc-request-template-${npcSbu.toLowerCase()}-${FISCAL_YEAR}.xlsx`).catch(() =>
-              setTemplateError("Failed to download the template.")
+            downloadFile(`/budget-requests/npc-template?npcSbu=${npcSbu}&fiscalYear=${FISCAL_YEAR}`, `npc-request-template-${npcSbu.toLowerCase()}-${FISCAL_YEAR}.xlsx`).catch((e) =>
+              setTemplateError(downloadErrorMessage(e, "Failed to download the template."))
             )
           }
           className={`rounded-md border px-3 py-1.5 text-xs font-medium ${!npcSbu ? "cursor-not-allowed border-slate-200 text-slate-400" : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"}`}

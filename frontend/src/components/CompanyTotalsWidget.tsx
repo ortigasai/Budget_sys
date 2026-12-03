@@ -60,7 +60,7 @@ export function CompanyTotalsWidget({ fiscalYear }: { fiscalYear: number }) {
             label={`${fiscalYear} GAE Portal Approved and Pending Requests`}
             value={peso(gae.portalRequests)}
             tone="blue"
-            link={{ to: `/dashboard/totals/requests?fiscalYear=${fiscalYear}`, label: "View Requests" }}
+            link={{ to: `/dashboard/totals/requests?fiscalYear=${fiscalYear}&category=GAE`, label: "View Requests" }}
           />
           <Tile label="Remaining GAE Pool" value={peso(gae.remainingPool)} tone={gae.remainingPool < 0 ? "red" : "emerald"} />
           <Tile
@@ -87,7 +87,7 @@ export function CompanyTotalsWidget({ fiscalYear }: { fiscalYear: number }) {
             value={peso(npcRequests)}
             tone="blue"
             note={`${npc.requestCount} NPC request(s), net of budget cuts - ${peso(npc.approved)} fully approved`}
-            link={{ to: "/step5?category=NPC", label: "View Requests by SBU" }}
+            link={{ to: `/dashboard/totals/requests?fiscalYear=${fiscalYear}&category=NPC`, label: "View Requests" }}
           />
           <Tile label="Available NPC Budget" value={peso(npc.available)} tone={npc.available < 0 ? "red" : "emerald"} />
           <Tile label="Proposed (in review)" value={peso(npc.proposed)} tone="amber" />

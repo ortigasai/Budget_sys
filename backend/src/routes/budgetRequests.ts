@@ -732,7 +732,7 @@ budgetRequestsRouter.get(
       }
       const cap = await computeDepartmentalCap(ownerId, request.fiscalYear);
       const hasForecast = (await prisma.historicalActuals.count({ where: { departmentId: ownerId, fiscalYear: request.fiscalYear } })) > 0;
-      const others = { fiscalYear: request.fiscalYear, expenseLineItem: { ownerDepartmentId: ownerId }, id: { not: request.id } };
+      const others = { fiscalYear: request.fiscalYear, requestCategory: RequestCategory.GAE, expenseLineItem: { ownerDepartmentId: ownerId }, id: { not: request.id } };
       const [approved, pending] = await Promise.all([
         prisma.budgetRequest.findMany({ where: { ...others, currentStage: RequestStage.APPROVED }, select: amountFields }),
         prisma.budgetRequest.findMany({ where: { ...others, currentStage: { in: POOL_CONSUMING_STAGES.filter((s) => s !== RequestStage.APPROVED) } }, select: amountFields }),
