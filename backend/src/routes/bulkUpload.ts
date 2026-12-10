@@ -169,7 +169,7 @@ bulkUploadRouter.get(
     const departmentId = req.user!.departmentId;
     if (!departmentId) throw new HttpError(400, "Your account has no assigned department.");
 
-    const items = await visibleLineItemsForRequest(departmentId);
+    const items = await visibleLineItemsForRequest(departmentId, req.user!.id);
     const categories = [...new Set(items.map((i) => i.category))].sort((a, b) => a.localeCompare(b));
     // Dropdown sources list each name once - a name set up per company
     // appears once per company in the catalog, and Company tells them apart.
@@ -451,7 +451,7 @@ bulkUploadRouter.post(
     const sheet = workbook.worksheets.find((w) => w.state !== "veryHidden" && w.name !== "Catalog Reference" && w.name !== "Instructions");
     if (!sheet) throw new HttpError(400, "No usable worksheet found in the uploaded file.");
 
-    const standardItems = await visibleLineItemsForRequest(departmentId);
+    const standardItems = await visibleLineItemsForRequest(departmentId, req.user!.id);
 
     // Persist the original upload (parsing above already reads it from the
     // in-memory buffer) so a reviewer can download exactly what was

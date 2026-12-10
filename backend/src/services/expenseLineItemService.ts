@@ -1,4 +1,5 @@
-import { BudgetCodePrefixKind } from "@prisma/client";
+import { BudgetCodePrefixKind, RequestStage } from "@prisma/client";
+import { HttpError } from "../httpError";
 import { prisma } from "../prisma";
 import { buildExpenseLineItemId, parseExpenseLineItemsBuffer } from "../lib/expenseLineItemCatalog";
 import { formatBudgetCode, getBudgetCodePrefixCode, nextBudgetCode } from "../lib/budgetCode";
@@ -16,6 +17,19 @@ const nameTokens = (n: string) =>
     .split(/\s+/)
     .filter((t) => t && !["jr", "sr", "ii", "iii"].includes(t));
 
+type CatalogRow = { id: string; name: string; companyId: string | null; ownerDepartmentId: string };
+const sameName = (a: string, b: string) => a.trim().replace(/\s+/g, " ").toLowerCase() === b.trim().replace(/\s+/g, " ").toLowerCase();
+
+// The uploaded row a no-longer-listed item's requests should follow: same
+// name and owning department (never another department's - that would hand
+// the requests to different reviewers), preferring the same company; a
+// different company only when it's the one row left by that name (e.g. a
+// per-company item merged into one).
+function findReplacement<T extends CatalogRow>(item: CatalogRow, uploaded: T[]): T | null {
+  const candidates = uploaded.filter((u) => u.ownerDepartmentId === item.ownerDepartmentId && sameName(u.name, item.name));
+  return candidates.find((u) => u.companyId === item.companyId) ?? (candidates.length === 1 ? candidates[0] : null);
+}
+
 export interface ExpenseLineItemUploadResult {
   ok: boolean;
   created: number;
@@ -32,12 +46,13 @@ export interface ExpenseLineItemUploadResult {
 // deleted — the file becomes the new source of truth for the catalog. Items
 // still referenced by an existing BudgetRequest can't just be deleted
 // (foreign key), but a request shouldn't be stuck pointing at a stale,
-// unmaintained row just because the row's *category* changed and its id
-// (built from category+name+company) changed with it. If a row this update
-// would otherwise remove matches the same name+company among the rows just
-// upserted, existing requests are moved onto that row and the stale one is
-// deleted; only a genuinely-removed name+company (no match at all) falls
-// back to being kept in place and reported.
+// unmaintained row (with a stale budget code) just because the row's
+// category or company changed and its id (built from category+name+company)
+// changed with it. If a row this update would otherwise remove has a clear
+// match among the rows just upserted (see findReplacement), existing
+// requests are moved onto that row and the stale one is removed; anything
+// else (e.g. renamed) is retired - off the list - and its requests wait for
+// the Budget Officer to pick the replacement (moveRetiredItemRequests).
 export async function overrideExpenseLineItemsFromUpload(
   buffer: Buffer,
   managedBy: string
@@ -169,6 +184,8 @@ export async function overrideExpenseLineItemsFromUpload(
         await tx.expenseLineItem.upsert({
           where: { id },
           update: {
+            // Back on the list if an earlier upload had retired it.
+            status: "STANDARD",
             category: row.category,
             description: row.description,
             glAccount: row.glAccount,
@@ -224,37 +241,51 @@ export async function overrideExpenseLineItemsFromUpload(
       // them as "no longer listed".
       const existingStandard = await tx.expenseLineItem.findMany({ where: { status: "STANDARD", isCustom: false } });
       const toRemove = existingStandard.filter((item) => !keepIds.has(item.id));
+      const uploaded = await tx.expenseLineItem.findMany({ where: { id: { in: [...keepIds] } } });
+      // Forecast rows (HistoricalActuals) point at line items too, with no
+      // cascade - deleting one of those would abort the whole upload, so it's
+      // retired (off the list) instead.
+      const removeOrRetire = async (id: string) => {
+        if (await tx.historicalActuals.count({ where: { expenseLineItemId: id } })) {
+          await tx.expenseLineItem.update({ where: { id }, data: { status: "RETIRED" } });
+        } else {
+          await tx.expenseLineItem.delete({ where: { id } });
+        }
+      };
       let removed = 0;
       const migratedRequests: { name: string; reason: string }[] = [];
       const skippedRemovals: { name: string; reason: string }[] = [];
       for (const item of toRemove) {
         const requestCount = await tx.budgetRequest.count({ where: { expenseLineItemId: item.id } });
         if (requestCount > 0) {
-          // The row itself is gone from the file, but the same name+company
-          // may have resurfaced under a different category (and therefore a
-          // different id) among the rows just upserted — e.g. "Accident
-          // Insurance" moving from its own category into "Manpower". Follow
-          // existing requests onto that row instead of stranding them on an
-          // unmaintained duplicate.
-          const replacement = await tx.expenseLineItem.findFirst({
-            where: { id: { in: [...keepIds] }, name: item.name, companyId: item.companyId },
-          });
+          // The row itself is gone from the file, but the same item may have
+          // resurfaced under a different category or company (and therefore
+          // a different id) among the rows just upserted — e.g. "Accident
+          // Insurance" moving from its own category into "Manpower", or
+          // "Video & Photo Coverage" losing its per-company split. Follow
+          // existing requests onto that row (and its budget code) instead of
+          // stranding them on an unmaintained duplicate.
+          const replacement = findReplacement(item, uploaded);
           if (replacement) {
             await tx.budgetRequest.updateMany({
               where: { expenseLineItemId: item.id },
               data: { expenseLineItemId: replacement.id },
             });
-            await tx.expenseLineItem.delete({ where: { id: item.id } });
+            await removeOrRetire(item.id);
             migratedRequests.push({
               name: item.name,
               reason: `${requestCount} existing request(s) moved to the updated "${replacement.category}" row`,
             });
             continue;
           }
-          skippedRemovals.push({ name: item.name, reason: `kept — ${requestCount} existing request(s) reference it` });
+          // No clear replacement (e.g. renamed) - off the list, but kept for
+          // its requests until the Budget Officer moves them onto the right
+          // row (Admin Console > Expense Line Items > Retired line items).
+          await tx.expenseLineItem.update({ where: { id: item.id }, data: { status: "RETIRED" } });
+          skippedRemovals.push({ name: item.name, reason: `retired — ${requestCount} existing request(s) still on it; pick its replacement below` });
           continue;
         }
-        await tx.expenseLineItem.delete({ where: { id: item.id } });
+        await removeOrRetire(item.id);
         removed++;
       }
 
@@ -264,4 +295,38 @@ export async function overrideExpenseLineItemsFromUpload(
   );
 
   return { ok: true, ...result, errors: [] };
+}
+
+// Admin Console > Expense Line Items > "Retired line items still used by
+// requests": retired items (no longer in the catalog upload, or removed by
+// hand) that requests other than cancelled/rejected ones still point at -
+// those requests still show the retired item's old name and budget code.
+const CLOSED_STAGES = [RequestStage.CANCELLED, RequestStage.REJECTED];
+
+export async function listRetiredItemsInUse() {
+  const items = await prisma.expenseLineItem.findMany({
+    where: { status: "RETIRED", budgetRequests: { some: { currentStage: { notIn: CLOSED_STAGES } } } },
+    include: { company: true, ownerDepartment: { select: { id: true, name: true } } },
+    orderBy: [{ category: "asc" }, { name: "asc" }],
+  });
+  const counts = await prisma.budgetRequest.groupBy({
+    by: ["expenseLineItemId"],
+    where: { expenseLineItemId: { in: items.map((i) => i.id) }, currentStage: { notIn: CLOSED_STAGES } },
+    _count: { _all: true },
+  });
+  const countOf = new Map(counts.map((c) => [c.expenseLineItemId, c._count._all]));
+  return items.map((i) => ({ ...i, openRequestCount: countOf.get(i.id) ?? 0 }));
+}
+
+// Moves every request on a retired item onto its replacement in the current
+// catalog, so they show the replacement's name, GL-CC and budget code.
+export async function moveRetiredItemRequests(itemId: string, targetId: string) {
+  const [item, target] = await Promise.all([
+    prisma.expenseLineItem.findUniqueOrThrow({ where: { id: itemId } }),
+    prisma.expenseLineItem.findUniqueOrThrow({ where: { id: targetId } }),
+  ]);
+  if (item.status !== "RETIRED") throw new HttpError(409, `"${item.name}" is still on the standard list.`);
+  if (target.status !== "STANDARD") throw new HttpError(400, `"${target.name}" isn't on the standard list - pick a current line item.`);
+  const { count } = await prisma.budgetRequest.updateMany({ where: { expenseLineItemId: item.id }, data: { expenseLineItemId: target.id } });
+  return { moved: count, target: { id: target.id, name: target.name, budgetCode: target.budgetCode } };
 }

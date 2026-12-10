@@ -45,6 +45,10 @@ enum RoleType {
 enum ExpenseLineItemStatus {
   STANDARD
   PENDING_REFINEMENT
+  // Taken off the standard list but kept because existing (e.g. cancelled)
+  // requests still point at it - every picker, template and upload only
+  // offers STANDARD items, so a RETIRED one can't be budgeted again.
+  RETIRED
 }
 
 // Notes_8: high-level classification the New Request menu is organized

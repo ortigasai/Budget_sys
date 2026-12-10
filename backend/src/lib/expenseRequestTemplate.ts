@@ -1,6 +1,7 @@
 import type ExcelJS from "exceljs";
 import { prisma } from "../prisma";
 import type { ExtraField } from "./expenseLineItemCatalog";
+import { cdDepartmentIdsForUser } from "./forecastDepartments";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // Company tells apart line items that share a name but are set up per
@@ -48,8 +49,11 @@ export function buildTemplateHeader(extraFieldLabels: string[]): string[] {
 // callers is what happens to a successfully-parsed row afterwards (create +
 // immediately submit, vs create as DRAFT and wait for an explicit batch
 // Submit) - that decision stays with each caller, this just parses.
-export async function visibleLineItemsForRequest(departmentId: string) {
+export async function visibleLineItemsForRequest(departmentId: string, userId?: string) {
   const department = await prisma.department.findUnique({ where: { id: departmentId } });
+  // Plus the centralized departments the user is a CD member of, even when
+  // their account sits in another department.
+  const ownerDepartmentIds = [departmentId, ...(userId ? await cdDepartmentIdsForUser(userId) : [])];
   // Budget and Budget, Controls & Analysis (BCA) see every standard expense item (including manpower salary) and
   // aren't limited to the ones visible to them. Other departments don't get the manpower salary items.
   const isBudgetDepartment = department?.name === "Budget" || department?.name === "Budget, Controls & Analysis";
@@ -62,7 +66,13 @@ export async function visibleLineItemsForRequest(departmentId: string) {
       // centralized department always gets every line item it owns, whatever
       // its "Visible only to" says.
       ...(applyVisibilityFilter
-        ? { OR: [{ visibleToDepartments: { none: {} } }, { visibleToDepartments: { some: { departmentId } } }, { ownerDepartmentId: departmentId }] }
+        ? {
+            OR: [
+              { visibleToDepartments: { none: {} } },
+              { visibleToDepartments: { some: { departmentId: { in: ownerDepartmentIds } } } },
+              { ownerDepartmentId: { in: ownerDepartmentIds } },
+            ],
+          }
         : {}),
     },
     include: { company: true },
@@ -85,6 +95,22 @@ export interface ExpenseRequestRowError {
   error: string;
 }
 
+// What a cell shows in Excel, not ExcelJS's raw value: a formula cell is an
+// object ({ formula, result }), as are rich-text and hyperlink cells, so
+// String(cell.value) gave "[object Object]" - a Company cell holding a
+// formula that displays blank then read as filled in ("applies to every
+// company - leave Company blank"), and a formula amount read as NaN.
+function cellValue(v: ExcelJS.CellValue): unknown {
+  if (v === null || v === undefined || typeof v !== "object" || v instanceof Date) return v;
+  if ("result" in v) return cellValue((v as ExcelJS.CellFormulaValue).result as ExcelJS.CellValue);
+  if ("richText" in v) return v.richText.map((t) => t.text).join("");
+  if ("text" in v) return cellValue((v as ExcelJS.CellHyperlinkValue).text as ExcelJS.CellValue);
+  if ("error" in v) return null;
+  return null;
+}
+const cellText = (v: ExcelJS.CellValue) => String(cellValue(v) ?? "").trim();
+const hasText = (v: ExcelJS.CellValue) => cellText(v) !== "";
+
 // The row-by-row extraction/validation bulkUpload.ts's `/bulk-upload` POST
 // used to inline directly in its loop - unchanged behavior, just usable from
 // more than one caller now. Additional Field values are read by matching the
@@ -104,14 +130,13 @@ export function parseExpenseRequestSheet(
   const headerRow = sheet.getRow(1);
   const columnByLabel = new Map<string, number>();
   for (let c = 1; c <= headerRow.cellCount; c++) {
-    const label = String(headerRow.getCell(c).value ?? "").trim();
+    const label = cellText(headerRow.getCell(c).value);
     if (label) columnByLabel.set(label, c);
   }
   const monthStartCol = columnByLabel.get("Jan") ?? 3;
   const companyCol = columnByLabel.get("Company");
   const businessJustificationCol = columnByLabel.get("Business Justification") ?? monthStartCol + 13;
   const extraFieldCols = [...columnByLabel.entries()].filter(([label]) => !FIXED_HEADER.includes(label)).map(([, col]) => col);
-  const hasText = (v: ExcelJS.CellValue) => v !== null && v !== undefined && String(v).trim() !== "";
 
   const rows: ParsedExpenseRequestRow[] = [];
   const errors: ExpenseRequestRowError[] = [];
@@ -121,14 +146,14 @@ export function parseExpenseRequestSheet(
     const row = sheet.getRow(rowNumber);
     // A row with a category but no line item is skipped as blank (nothing
     // to match against).
-    const categoryCell = String(row.getCell(1).value ?? "").trim();
-    const lineItemName = String(row.getCell(2).value ?? "").trim();
-    const companyCell = companyCol ? String(row.getCell(companyCol).value ?? "").trim() : "";
+    const categoryCell = cellText(row.getCell(1).value);
+    const lineItemName = cellText(row.getCell(2).value);
+    const companyCell = companyCol ? cellText(row.getCell(companyCol).value) : "";
     if (!lineItemName) continue; // blank row, not counted
     // The template comes pre-filled with every line item the department can
     // see, so a row with only its category/line item/company and nothing
     // entered is one the user isn't budgeting for - skipped, not rejected.
-    const hasAmount = Array.from({ length: 12 }, (_, m) => row.getCell(monthStartCol + m).value).some((v) => hasText(v) && Number(v) !== 0);
+    const hasAmount = Array.from({ length: 12 }, (_, m) => row.getCell(monthStartCol + m).value).some((v) => hasText(v) && Number(cellText(v).replace(/,/g, "")) !== 0);
     const hasOtherInput = hasText(row.getCell(businessJustificationCol).value) || extraFieldCols.some((c) => hasText(row.getCell(c).value));
     if (!hasAmount && !hasOtherInput) continue;
 
@@ -139,8 +164,8 @@ export function parseExpenseRequestSheet(
 
       const monthlyAmounts: number[] = [];
       for (let m = 0; m < 12; m++) {
-        const raw = row.getCell(monthStartCol + m).value;
-        const num = Number(raw ?? 0);
+        const raw = cellText(row.getCell(monthStartCol + m).value);
+        const num = Number(raw.replace(/,/g, "") || 0);
         if (Number.isNaN(num) || num < 0) {
           throw new Error(`${MONTHS[m]} amount must be a non-negative number.`);
         }
@@ -151,7 +176,7 @@ export function parseExpenseRequestSheet(
         throw new Error("Proposed Amount must be greater than 0.");
       }
 
-      const businessJustification = String(row.getCell(businessJustificationCol).value ?? "").trim();
+      const businessJustification = cellText(row.getCell(businessJustificationCol).value);
       if (!businessJustification) {
         throw new Error("Business Justification is mandatory.");
       }
@@ -177,7 +202,7 @@ export function parseExpenseRequestSheet(
           continue;
         }
         const col = columnByLabel.get(field.label);
-        const value = col ? String(row.getCell(col).value ?? "").trim() : "";
+        const value = col ? cellText(row.getCell(col).value) : "";
         const key = usesHeadcountTable ? `Row 1 ${field.label}` : field.label;
         if (value) otherRequiredFields[key] = value;
         if (field.required && !value) {

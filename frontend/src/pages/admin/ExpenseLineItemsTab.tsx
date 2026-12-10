@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type ExpenseLineItem } from "../../api/client";
 import { UsedIn } from "./UsedIn";
+import { RetiredLineItemsSection } from "./RetiredLineItemsSection";
 
 export function ExpenseLineItemsTab() {
   const queryClient = useQueryClient();
@@ -29,8 +30,15 @@ export function ExpenseLineItemsTab() {
   });
 
   const removeMutation = useMutation({
-    mutationFn: async (id: string) => (await api.delete(`/admin/expense-line-items/${id}`)).data,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["expense-line-items"] }),
+    mutationFn: async (item: ExpenseLineItem) => ({ item, data: (await api.delete<{ retired: true; requestCount: number } | "">(`/admin/expense-line-items/${item.id}`)).data }),
+    onSuccess: ({ item, data }) => {
+      queryClient.invalidateQueries({ queryKey: ["expense-line-items"] });
+      setUploadStatus(
+        data && data.retired
+          ? { ok: true, message: `"${item.name}" is off the standard list. ${data.requestCount} request(s) still use it - move them to its replacement under "Retired line items still used by requests".` }
+          : { ok: true, message: `"${item.name}" removed.` }
+      );
+    },
     onError: (err: any) => {
       setUploadStatus({ ok: false, message: err.response?.data?.error ?? "Failed to remove line item." });
     },
@@ -55,8 +63,8 @@ export function ExpenseLineItemsTab() {
         setUploadStatus({ ok: false, message: data.errors.join(" ") });
         return;
       }
-      const migrated = data.migratedRequests.length > 0 ? ` ${data.migratedRequests.length} row(s) re-mapped (category changed): ${data.migratedRequests.map((s: any) => s.name).join(",")}.` : "";
-      const skipped = data.skippedRemovals.length > 0 ? ` ${data.skippedRemovals.length} kept (in use): ${data.skippedRemovals.map((s: any) => s.name).join(",")}.` : "";
+      const migrated = data.migratedRequests.length > 0 ? ` Requests moved to the updated row for ${data.migratedRequests.length} item(s) whose category or company changed: ${data.migratedRequests.map((s: any) => s.name).join(", ")}.` : "";
+      const skipped = data.skippedRemovals.length > 0 ? ` ${data.skippedRemovals.length} item(s) no longer listed but still used by requests - pick their replacements under "Retired line items still used by requests": ${data.skippedRemovals.map((s: any) => s.name).join(", ")}.` : "";
       setUploadStatus({
         ok: true,
         message: `Catalog updated: ${data.created} added, ${data.updated} updated, ${data.removed} removed.${migrated}${skipped}`,
@@ -94,7 +102,7 @@ export function ExpenseLineItemsTab() {
           <UsedIn>
             <div>Module 1 · Annual Budget Setting › New Request › General &amp; Administrative Expenses (GAE): the Expense Category / Expense Line Item choices, their GL account and cost center, and which Centralized Department reviews and approves each one.</div>
           </UsedIn>
-          <div className="mt-1 text-xs text-slate-500">Overrides the standard catalog with the uploaded file — added/changed rows are applied, and existing rows missing from the file are removed (unless a request already references them).</div>
+          <div className="mt-1 text-xs text-slate-500">Overrides the standard catalog with the uploaded file — added/changed rows are applied, and existing rows missing from the file are removed. Requests on a removed row follow it when it only changed category or company; otherwise the row is retired and listed below for you to pick its replacement.</div>
           {lastUploadLoaded && (
             <div className="mt-1 text-xs text-slate-500">
               {lastUpload
@@ -122,6 +130,8 @@ export function ExpenseLineItemsTab() {
         </label>
         {uploadStatus && <div className={`text-xs leading-snug ${uploadStatus.ok ? "text-emerald-700" : "text-red-600"}`}>{uploadStatus.message}</div>}
       </div>
+
+      <RetiredLineItemsSection catalog={items} />
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
         <table className="w-full text-sm">
@@ -164,7 +174,7 @@ export function ExpenseLineItemsTab() {
                 <td className="px-3 py-2 text-right">
                   <button
                     onClick={() => {
-                      if (window.confirm(`Remove"${item.name}"?`)) removeMutation.mutate(item.id);
+                      if (window.confirm(`Remove "${item.name}"?`)) removeMutation.mutate(item);
                     }}
                     disabled={removeMutation.isPending}
                     className="rounded bg-red-50 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-100 disabled:opacity-50"

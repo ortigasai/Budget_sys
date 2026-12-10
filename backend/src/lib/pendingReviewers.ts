@@ -58,7 +58,9 @@ export async function resolveBudgetRequestPendingReviewers(
     // Null for the SBU-batch categories (raw Cost Center/GL Account, no
     // catalog line item) - never actually read below, since those categories
     // never reach a CENTRALIZED_* stage.
-    expenseLineItem: { ownerDepartmentId: string } | null;
+    expenseLineItem: { ownerDepartmentId: string; centralizedReviewerId?: string | null; centralizedHeadId?: string | null } | null;
+    // The requestor's own Centralized Department Head pick (own-department GAE).
+    centralizedHeadId?: string | null;
   },
   // Defaults to the request's current stage. Pass the chain's next stage
   // (see approvalChain.ts's nextStageAfter) to preview who picks this up
@@ -70,6 +72,18 @@ export async function resolveBudgetRequestPendingReviewers(
   if (request.assigneeId && stage === request.currentStage) {
     const u = await prisma.user.findUnique({ where: { id: request.assigneeId }, select: { name: true } });
     return u ? [u.name] : [];
+  }
+  // The line item's own people (workbook columns J and K) - same rule as
+  // approvalChain.ts's assigneeForStage/canActOnStage.
+  const lineItemPerson =
+    stage === RequestStage.CENTRALIZED_L1_REVIEW
+      ? request.expenseLineItem?.centralizedReviewerId
+      : stage === RequestStage.CENTRALIZED_HEAD_REVIEW
+        ? (request.centralizedHeadId ?? request.expenseLineItem?.centralizedHeadId)
+        : null;
+  if (lineItemPerson) {
+    const u = await prisma.user.findUnique({ where: { id: lineItemPerson }, select: { name: true } });
+    if (u) return [u.name];
   }
   if (stage === RequestStage.SF_VALIDATION || stage === RequestStage.SF_HEAD_REVIEW) {
     const sbu = requestSbu({ sbu: request.sbu ?? null, npcSbu: request.npcSbu ?? null });

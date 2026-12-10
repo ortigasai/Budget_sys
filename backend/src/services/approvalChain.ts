@@ -48,6 +48,7 @@ export interface ChainRequest {
   // (set at submission) - adds CENTRALIZED_HEAD_2_REVIEW after the first.
   centralizedHead2Review: boolean;
   assigneeId: string | null;
+  createdById: string;
   ownDeptInitiated: boolean;
   // Null for the SBU-batch categories (raw Cost Center/GL Account, no
   // catalog line item - see SBU_BATCH_CATEGORIES below). Only ever
@@ -57,7 +58,11 @@ export interface ChainRequest {
   // list yet (older custom-expense GAE requests) - goes to the Budget Officer
   // only. Items added to the list through an approved New Expense Line Item
   // Request are isCustom too but STANDARD, and follow the normal chain.
-  expenseLineItem: { ownerDepartmentId: string; centralizedReviewerId: string | null; isCustom: boolean; status: string } | null;
+  // centralizedReviewerId / centralizedHeadId: the Expense Line Items
+  // workbook's columns J (Centralized Dept Requestor/Reviewer) and K
+  // (Centralized Dept Head) - who CENTRALIZED_L1_REVIEW and
+  // CENTRALIZED_HEAD_REVIEW go to.
+  expenseLineItem: { ownerDepartmentId: string; centralizedReviewerId: string | null; centralizedHeadId: string | null; isCustom: boolean; status: string } | null;
 }
 
 /** A GAE request for an expense that isn't in the standard list. */
@@ -83,8 +88,13 @@ export function requestSbu(r: Pick<ChainRequest, "sbu" | "npcSbu">): Sbu | null 
   return r.npcSbu ? NPC_SBU_TO_SBU[r.npcSbu] ?? null : null;
 }
 
+/** The requestor is the line item's own Centralized Dept Requestor/Reviewer (column J). */
+export function isOwnL1Reviewer(r: Pick<ChainRequest, "createdById" | "expenseLineItem">): boolean {
+  return !!r.expenseLineItem?.centralizedReviewerId && r.expenseLineItem.centralizedReviewerId === r.createdById;
+}
+
 /** The ordered stages after DRAFT for this request (the last is always BUDGET_OFFICER_REVIEW - Finalize & Upload). */
-export function chainFor(r: ChainRequest): RequestStage[] {
+export function chainFor(r: ChainRequest, opts: { keepL1?: boolean } = {}): RequestStage[] {
   const S = RequestStage;
   if (SBU_BATCH_CATEGORIES.includes(r.requestCategory)) {
     return [S.SF_VALIDATION, S.SF_HEAD_REVIEW, S.BUDGET_OFFICER_REVIEW];
@@ -112,8 +122,11 @@ export function chainFor(r: ChainRequest): RequestStage[] {
   // Centralized L1 Review is automatic - its assignee is this specific
   // expense line item's own designated Centralized Dept Requestor/Reviewer
   // ("Budgeting System_Expense Line Items" column J), not a department-wide
-  // role lookup (see assigneeForStage below).
-  chain.push(S.CENTRALIZED_L1_REVIEW, S.CENTRALIZED_HEAD_REVIEW);
+  // role lookup (see assigneeForStage below). Skipped when that reviewer is
+  // the requestor themselves - they'd only be forwarding their own request -
+  // so it goes straight to the Centralized Department Head.
+  if (opts.keepL1 || !isOwnL1Reviewer(r)) chain.push(S.CENTRALIZED_L1_REVIEW);
+  chain.push(S.CENTRALIZED_HEAD_REVIEW);
   // Departments with a 2nd Centralized Department Head (e.g. Tax, Corporate
   // Finance) review twice: their first head, then the 2nd head.
   if (r.centralizedHead2Review) chain.push(S.CENTRALIZED_HEAD_2_REVIEW);
@@ -124,15 +137,18 @@ export function chainFor(r: ChainRequest): RequestStage[] {
   return chain;
 }
 
+// A request already sitting at Centralized L1 Review (e.g. reassigned there
+// to someone else before the own-reviewer skip existed) still moves on from
+// it normally, even when its chain would now skip that stage.
 export function nextStageAfter(r: ChainRequest, stage: RequestStage): RequestStage | null {
-  const chain = chainFor(r);
+  const chain = chainFor(r, { keepL1: stage === RequestStage.CENTRALIZED_L1_REVIEW });
   const i = chain.indexOf(stage);
   return i >= 0 && i + 1 < chain.length ? chain[i + 1] : null;
 }
 
 /** Previous stage in the chain; null means "back to the requestor" (DRAFT). */
 export function previousStageBefore(r: ChainRequest, stage: RequestStage): RequestStage | null {
-  const chain = chainFor(r);
+  const chain = chainFor(r, { keepL1: stage === RequestStage.CENTRALIZED_L1_REVIEW });
   const i = chain.indexOf(stage);
   return i > 0 ? chain[i - 1] : null;
 }
@@ -142,10 +158,11 @@ export function assigneeForStage(r: ChainRequest, stage: RequestStage): string |
   if (stage === RequestStage.DEPT_HEAD_REVIEW) return r.departmentHeadId;
   if (stage === RequestStage.SBU_HEAD_REVIEW) return r.sbuHeadId;
   // Own-department GAE: the Centralized Department Head review is a manual
-  // assignment (the requestor picks the person), not a role lookup - falls
-  // through to the role-based check in canActOnStage when unset (the
-  // regular, Department-Head-then-Centralized-Head chain).
-  if (stage === RequestStage.CENTRALIZED_HEAD_REVIEW && r.centralizedHeadId) return r.centralizedHeadId;
+  // assignment (the requestor picks the person). Otherwise it's this line
+  // item's own Centralized Dept Head (column K), same as L1 uses column J -
+  // falling through to the department's Centralized Department Head role in
+  // canActOnStage only when column K is blank.
+  if (stage === RequestStage.CENTRALIZED_HEAD_REVIEW) return r.centralizedHeadId ?? r.expenseLineItem?.centralizedHeadId ?? null;
   if (stage === RequestStage.CENTRALIZED_L1_REVIEW) return r.expenseLineItem?.centralizedReviewerId ?? null;
   return null;
 }
@@ -179,6 +196,9 @@ export function canActOnStage(user: AuthedUser, r: ChainRequest, stage: RequestS
       // in practice; the fallback is purely for type safety.)
       return !!r.expenseLineItem && (hasDeptRole(user, RoleType.CENTRALIZED_BUDGET_PREPARER, r.expenseLineItem.ownerDepartmentId) || hasDeptRole(user, RoleType.CENTRALIZED_FIRST_LEVEL_REVIEWER, r.expenseLineItem.ownerDepartmentId));
     case S.CENTRALIZED_HEAD_REVIEW:
+      // Requests that reached this stage before column K was used for
+      // routing have no assignee - they go to column K now too.
+      if (r.expenseLineItem?.centralizedHeadId) return user.id === r.expenseLineItem.centralizedHeadId;
       return !!r.expenseLineItem && hasDeptRole(user, RoleType.CENTRALIZED_DEPARTMENT_HEAD, r.expenseLineItem.ownerDepartmentId);
     case S.CENTRALIZED_HEAD_2_REVIEW:
       return !!r.expenseLineItem && hasDeptRole(user, RoleType.CENTRALIZED_DEPARTMENT_HEAD_2, r.expenseLineItem.ownerDepartmentId);

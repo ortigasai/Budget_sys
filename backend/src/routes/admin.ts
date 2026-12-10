@@ -6,11 +6,12 @@ import { prisma } from "../prisma";
 import { asyncHandler } from "../asyncHandler";
 import { requireAuth, requireRole, requireRoleOrAccess } from "../middleware/auth";
 import { HttpError } from "../httpError";
-import { overrideExpenseLineItemsFromUpload } from "../services/expenseLineItemService";
+import { listRetiredItemsInUse, moveRetiredItemRequests, overrideExpenseLineItemsFromUpload } from "../services/expenseLineItemService";
 import { parseForecastTemplate, syncHistoricalActualsFromSap } from "../services/historicalActualsService";
 import { applyEmployeeImport, parseEmployeesBuffer, testPasswordHash } from "../lib/employeeImport";
 import { CORE_CENTRALIZED_DEPARTMENT_NAMES } from "../lib/coreDepartments";
 import { getFiscalCycle } from "../lib/fiscalCycle";
+import { cdDepartmentIdsForUser } from "../lib/forecastDepartments";
 import { finalizationViewScope, inFinalizationScope } from "../lib/groupScope";
 import { NPC_SBU_VALUES } from "../lib/npcSbu";
 import { getSyncStatus, startBackgroundSync } from "../lib/backgroundSync";
@@ -468,15 +469,25 @@ adminRouter.get(
       : null;
     // Budget and Budget, Controls & Analysis (BCA) see every expense item.
     const applyVisibilityFilter = !!requesterDepartmentId && requesterDepartment?.name !== "Budget" && requesterDepartment?.name !== "Budget, Controls & Analysis";
+    // Same rule as the upload template (lib/expenseRequestTemplate.ts): a
+    // centralized department always sees every line item it owns, and so
+    // does a CD member of it whose account sits in another department.
+    const ownerDepartmentIds = applyVisibilityFilter
+      ? [requesterDepartmentId!, ...(requesterDepartmentId === req.user!.departmentId ? await cdDepartmentIdsForUser(req.user!.id) : [])]
+      : [];
     const items = await prisma.expenseLineItem.findMany({
       where: {
         status: status as any,
         ...(category ? { category } : {}),
         ...(q ? { name: { contains: q, mode: "insensitive" } } : {}),
-        // Same rule as the upload template (lib/expenseRequestTemplate.ts):
-        // a centralized department always sees every line item it owns.
         ...(applyVisibilityFilter
-          ? { OR: [{ visibleToDepartments: { none: {} } }, { visibleToDepartments: { some: { departmentId: requesterDepartmentId } } }, { ownerDepartmentId: requesterDepartmentId }] }
+          ? {
+              OR: [
+                { visibleToDepartments: { none: {} } },
+                { visibleToDepartments: { some: { departmentId: { in: ownerDepartmentIds } } } },
+                { ownerDepartmentId: { in: ownerDepartmentIds } },
+              ],
+            }
           : {}),
       },
       include: { company: true, ownerDepartment: true, visibleToDepartment: true, visibleToDepartments: { include: { department: { select: { id: true, name: true } } } } },
@@ -596,11 +607,34 @@ adminRouter.delete(
   requireRole(RoleType.BUDGET_OFFICER),
   asyncHandler(async (req, res) => {
     const requestCount = await prisma.budgetRequest.count({ where: { expenseLineItemId: req.params.id } });
-    if (requestCount > 0) {
-      throw new HttpError(409, `Can't remove — ${requestCount} existing request(s) reference this line item.`);
+    const forecastCount = await prisma.historicalActuals.count({ where: { expenseLineItemId: req.params.id } });
+    if (requestCount > 0 || forecastCount > 0) {
+      // Can't be deleted while requests (or forecast rows) point at it - take
+      // it off the standard list instead; its requests can then be moved to
+      // a replacement under "Retired line items still used by requests".
+      await prisma.expenseLineItem.update({ where: { id: req.params.id }, data: { status: "RETIRED" } });
+      res.json({ retired: true, requestCount });
+      return;
     }
     await prisma.expenseLineItem.delete({ where: { id: req.params.id } });
     res.status(204).end();
+  })
+);
+
+adminRouter.get(
+  "/expense-line-items/retired-in-use",
+  requireRole(RoleType.BUDGET_OFFICER),
+  asyncHandler(async (_req, res) => {
+    res.json(await listRetiredItemsInUse());
+  })
+);
+
+adminRouter.post(
+  "/expense-line-items/:id/move-requests",
+  requireRole(RoleType.BUDGET_OFFICER),
+  asyncHandler(async (req, res) => {
+    const { targetId } = z.object({ targetId: z.string().min(1, "Pick the replacement line item.") }).parse(req.body);
+    res.json(await moveRetiredItemRequests(req.params.id, targetId));
   })
 );
 

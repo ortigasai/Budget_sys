@@ -21,6 +21,19 @@ const CD_SCOPE_TO_FORECAST_DEPARTMENT: Record<string, string> = {
   Procurement: "Procurement",
 };
 
+/**
+ * The centralized departments (by id) this user's CD memberships name - e.g.
+ * Roselda, whose account sits in "Mancom" but who budgets for Legal. They
+ * see and budget those departments' expense line items as if it were their
+ * own department (expenseRequestTemplate.ts / admin.ts's line item picker).
+ */
+export async function cdDepartmentIdsForUser(userId: string): Promise<string[]> {
+  const memberships = await prisma.userGroupMembership.findMany({ where: { userId, group: "CD" } });
+  const names = [...new Set(memberships.map((m) => CD_SCOPE_TO_FORECAST_DEPARTMENT[m.scope]).filter((n): n is string => !!n))];
+  if (names.length === 0) return [];
+  return (await prisma.department.findMany({ where: { name: { in: names } }, select: { id: true } })).map((d) => d.id);
+}
+
 /** Forecast departments (by id) this user may view/enter: their own department if it's on the list, plus the ones their CD memberships name. */
 export async function forecastDepartmentIdsForUser(userId: string, ownDepartmentId: string | null): Promise<string[]> {
   const names = new Set<string>();
