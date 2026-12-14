@@ -64,9 +64,9 @@ export const INPUT_LINES: { id: string; label: string; category: BoardCategory; 
   { id: "commission", label: "Commission", category: "COMMISSION", columns: ["RESIDENTIAL"] },
   { id: "doe", label: "Direct Operating Expenses", category: "DOE", columns: ALL },
   { id: "ga", label: "General and Administrative Expenses", category: "GAE", columns: ["CORPORATE"] },
-  { id: "da", label: "Depreciation & Amortization", category: "DEPRECIATION_AMORTIZATION", columns: ["RESIDENTIAL", "MALLS", "OFFICES", "ESTATES", "CORPORATE"] },
-  { id: "interest", label: "Interest expense", category: "INTEREST_EXPENSE", columns: ["RESIDENTIAL", "MALLS", "OFFICES", "ESTATES"] },
-  { id: "other", label: "Other income", category: "OTHER_INCOME", columns: ["CORPORATE"] },
+  { id: "da", label: "Depreciation & Amortization", category: "DEPRECIATION_AMORTIZATION", columns: ALL },
+  { id: "interest", label: "Interest expense", category: "INTEREST_EXPENSE", columns: ALL },
+  { id: "other", label: "Other income", category: "OTHER_INCOME", columns: ALL },
 ];
 
 // The Revenue lines, summed into Total Revenues.

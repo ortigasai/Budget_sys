@@ -38,9 +38,9 @@ const LINES: { id: string; label: string; category: RequestCategory; columns: Sb
   { id: "commission", label: "Commission", category: RequestCategory.COMMISSION, columns: [Sbu.RESIDENTIAL] },
   { id: "doe", label: "Direct Operating Expenses", category: RequestCategory.DOE, columns: ALL_SBUS },
   { id: "ga", label: "General and Administrative Expenses", category: RequestCategory.GAE, columns: [Sbu.CORPORATE] },
-  { id: "da", label: "Depreciation & Amortization", category: RequestCategory.DEPRECIATION_AMORTIZATION, columns: [Sbu.RESIDENTIAL, Sbu.MALLS, Sbu.OFFICES, Sbu.ESTATES, Sbu.CORPORATE] },
-  { id: "interest", label: "Interest expense", category: RequestCategory.INTEREST_EXPENSE, columns: [Sbu.RESIDENTIAL, Sbu.MALLS, Sbu.OFFICES, Sbu.ESTATES] },
-  { id: "other", label: "Other income", category: RequestCategory.OTHER_INCOME, columns: [Sbu.CORPORATE] },
+  { id: "da", label: "Depreciation & Amortization", category: RequestCategory.DEPRECIATION_AMORTIZATION, columns: ALL_SBUS },
+  { id: "interest", label: "Interest expense", category: RequestCategory.INTEREST_EXPENSE, columns: ALL_SBUS },
+  { id: "other", label: "Other income", category: RequestCategory.OTHER_INCOME, columns: ALL_SBUS },
 ];
 
 // One measure's value for an input line in an SBU column (0 where the line doesn't apply).
