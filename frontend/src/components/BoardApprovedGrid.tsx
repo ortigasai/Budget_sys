@@ -60,7 +60,7 @@ export const INPUT_LINES: { id: string; label: string; category: BoardCategory; 
   { id: "offices-rev", label: "Offices", category: "REVENUE", columns: ["OFFICES"] },
   { id: "estates-rev", label: "Estates", category: "REVENUE", columns: ["ESTATES"] },
   { id: "leisure-rev", label: "Leisure", category: "REVENUE", columns: ["LEISURE"] },
-  { id: "cos", label: "Cost of Sales", category: "COST_OF_SALES", columns: ["RESIDENTIAL"] },
+  { id: "cos", label: "Cost of Sales", category: "COST_OF_SALES", columns: ["RESIDENTIAL", "LEISURE"] },
   { id: "commission", label: "Commission", category: "COMMISSION", columns: ["RESIDENTIAL"] },
   { id: "doe", label: "Direct Operating Expenses", category: "DOE", columns: ALL },
   { id: "ga", label: "General and Administrative Expenses", category: "GAE", columns: ["CORPORATE"] },

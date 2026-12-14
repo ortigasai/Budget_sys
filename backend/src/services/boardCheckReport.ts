@@ -34,7 +34,7 @@ const LINES: { id: string; label: string; category: RequestCategory; columns: Sb
   { id: "offices-rev", label: "Offices", category: RequestCategory.REVENUE, columns: [Sbu.OFFICES] },
   { id: "estates-rev", label: "Estates", category: RequestCategory.REVENUE, columns: [Sbu.ESTATES] },
   { id: "leisure-rev", label: "Leisure", category: RequestCategory.REVENUE, columns: [Sbu.LEISURE] },
-  { id: "cos", label: "Cost of Sales", category: RequestCategory.COST_OF_SALES, columns: [Sbu.RESIDENTIAL] },
+  { id: "cos", label: "Cost of Sales", category: RequestCategory.COST_OF_SALES, columns: [Sbu.RESIDENTIAL, Sbu.LEISURE] },
   { id: "commission", label: "Commission", category: RequestCategory.COMMISSION, columns: [Sbu.RESIDENTIAL] },
   { id: "doe", label: "Direct Operating Expenses", category: RequestCategory.DOE, columns: ALL_SBUS },
   { id: "ga", label: "General and Administrative Expenses", category: RequestCategory.GAE, columns: [Sbu.CORPORATE] },
