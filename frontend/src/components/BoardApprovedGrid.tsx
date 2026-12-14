@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import axios from "axios";
 import { api, type Sbu } from "../api/client";
 
 // The Board-Approved budget grid, laid out like the "BOD Approved" P&L sheet:
@@ -186,7 +187,11 @@ export function BoardApprovedGrid({
       setDraft({});
       queryClient.invalidateQueries({ queryKey: ["board-approved-budget"] });
     },
-    onError: () => setMessage("Could not save the Board-Approved budget."),
+    // Show the server's own reason (e.g. a negative amount) rather than only a generic failure.
+    onError: (err) => {
+      const reason = axios.isAxiosError(err) ? (err.response?.data as { error?: string } | undefined)?.error : undefined;
+      setMessage(`Could not save the Board-Approved budget${reason ? `: ${reason}` : "."}`);
+    },
   });
 
   const rowCls = "border-t border-slate-100";
