@@ -59,6 +59,7 @@ export const INPUT_LINES: { id: string; label: string; category: BoardCategory; 
   { id: "malls-rev", label: "Malls", category: "REVENUE", columns: ["MALLS"] },
   { id: "offices-rev", label: "Offices", category: "REVENUE", columns: ["OFFICES"] },
   { id: "estates-rev", label: "Estates", category: "REVENUE", columns: ["ESTATES"] },
+  { id: "leisure-rev", label: "Leisure", category: "REVENUE", columns: ["LEISURE"] },
   { id: "cos", label: "Cost of Sales", category: "COST_OF_SALES", columns: ["RESIDENTIAL"] },
   { id: "commission", label: "Commission", category: "COMMISSION", columns: ["RESIDENTIAL"] },
   { id: "doe", label: "Direct Operating Expenses", category: "DOE", columns: ALL },
@@ -67,6 +68,11 @@ export const INPUT_LINES: { id: string; label: string; category: BoardCategory; 
   { id: "interest", label: "Interest expense", category: "INTEREST_EXPENSE", columns: ["RESIDENTIAL", "MALLS", "OFFICES", "ESTATES"] },
   { id: "other", label: "Other income", category: "OTHER_INCOME", columns: ["CORPORATE"] },
 ];
+
+// The Revenue lines, summed into Total Revenues.
+export const REVENUE_LINE_IDS = ["dev", "malls-rev", "offices-rev", "estates-rev", "leisure-rev"];
+
+const lineById = (id: string) => INPUT_LINES.find((l) => l.id === id)!;
 
 const keyOf = (category: BoardCategory, sbu: Sbu | null) => `${category}|${sbu ?? ""}`;
 const storedSbu = (category: BoardCategory, sbu: Sbu) => (category === "GAE" ? null : sbu);
@@ -87,7 +93,7 @@ function parseAmount(s: string): number {
 
 // Subtotal formulas over one measure (the same ones the board grid uses), for one SBU column.
 function subtotalsOf(value: (lineId: string, sbu: Sbu) => number) {
-  const totalRevenues = (sbu: Sbu) => ["dev", "malls-rev", "offices-rev", "estates-rev"].reduce((s, id) => s + value(id, sbu), 0);
+  const totalRevenues = (sbu: Sbu) => REVENUE_LINE_IDS.reduce((s, id) => s + value(id, sbu), 0);
   const grossProfit = (sbu: Sbu) => totalRevenues(sbu) - value("cos", sbu);
   const ebitda = (sbu: Sbu) => grossProfit(sbu) - value("commission", sbu) - value("doe", sbu) - value("ga", sbu);
   const nibt = (sbu: Sbu) => ebitda(sbu) - value("da", sbu) - value("interest", sbu) + value("other", sbu);
@@ -150,7 +156,7 @@ export function BoardApprovedGrid({
   };
 
   // Calculated lines, per column.
-  const totalRevenues = (sbu: Sbu) => ["dev", "malls-rev", "offices-rev", "estates-rev"].reduce((s, id) => s + lineValue(id, sbu), 0);
+  const totalRevenues = (sbu: Sbu) => REVENUE_LINE_IDS.reduce((s, id) => s + lineValue(id, sbu), 0);
   const grossProfit = (sbu: Sbu) => totalRevenues(sbu) - lineValue("cos", sbu);
   const ebitda = (sbu: Sbu) => grossProfit(sbu) - lineValue("commission", sbu) - lineValue("doe", sbu) - lineValue("ga", sbu);
   const nibt = (sbu: Sbu) => ebitda(sbu) - lineValue("da", sbu) - lineValue("interest", sbu) + lineValue("other", sbu);
@@ -277,20 +283,17 @@ export function BoardApprovedGrid({
           </thead>
           <tbody>
             {sectionRow("Revenues")}
-            {inputRow(INPUT_LINES[0])}
-            {inputRow(INPUT_LINES[1])}
-            {inputRow(INPUT_LINES[2])}
-            {inputRow(INPUT_LINES[3])}
+            {REVENUE_LINE_IDS.map((id) => inputRow(lineById(id)))}
             {calcRow("Total Revenues", totalRevenues, true, actualFns.totalRevenues)}
-            {inputRow(INPUT_LINES[4])}
+            {inputRow(lineById("cos"))}
             {calcRow("Gross Profit", grossProfit, true, actualFns.grossProfit)}
-            {inputRow(INPUT_LINES[5])}
-            {inputRow(INPUT_LINES[6])}
-            {inputRow(INPUT_LINES[7])}
+            {inputRow(lineById("commission"))}
+            {inputRow(lineById("doe"))}
+            {inputRow(lineById("ga"))}
             {calcRow("EBITDA", ebitda, true, actualFns.ebitda)}
-            {inputRow(INPUT_LINES[8])}
-            {inputRow(INPUT_LINES[9])}
-            {inputRow(INPUT_LINES[10])}
+            {inputRow(lineById("da"))}
+            {inputRow(lineById("interest"))}
+            {inputRow(lineById("other"))}
             {calcRow("NIBT", nibt, true, actualFns.nibt)}
           </tbody>
         </table>

@@ -33,6 +33,7 @@ const LINES: { id: string; label: string; category: RequestCategory; columns: Sb
   { id: "malls-rev", label: "Malls", category: RequestCategory.REVENUE, columns: [Sbu.MALLS] },
   { id: "offices-rev", label: "Offices", category: RequestCategory.REVENUE, columns: [Sbu.OFFICES] },
   { id: "estates-rev", label: "Estates", category: RequestCategory.REVENUE, columns: [Sbu.ESTATES] },
+  { id: "leisure-rev", label: "Leisure", category: RequestCategory.REVENUE, columns: [Sbu.LEISURE] },
   { id: "cos", label: "Cost of Sales", category: RequestCategory.COST_OF_SALES, columns: [Sbu.RESIDENTIAL] },
   { id: "commission", label: "Commission", category: RequestCategory.COMMISSION, columns: [Sbu.RESIDENTIAL] },
   { id: "doe", label: "Direct Operating Expenses", category: RequestCategory.DOE, columns: ALL_SBUS },
@@ -45,7 +46,7 @@ const LINES: { id: string; label: string; category: RequestCategory; columns: Sb
 // One measure's value for an input line in an SBU column (0 where the line doesn't apply).
 type Value = (lineId: string, sbu: Sbu) => number;
 type Calc = (v: Value, sbu: Sbu) => number;
-const totalRevenues: Calc = (v, s) => ["dev", "malls-rev", "offices-rev", "estates-rev"].reduce((sum, id) => sum + v(id, s), 0);
+const totalRevenues: Calc = (v, s) => ["dev", "malls-rev", "offices-rev", "estates-rev", "leisure-rev"].reduce((sum, id) => sum + v(id, s), 0);
 const grossProfit: Calc = (v, s) => totalRevenues(v, s) - v("cos", s);
 const ebitda: Calc = (v, s) => grossProfit(v, s) - v("commission", s) - v("doe", s) - v("ga", s);
 const nibt: Calc = (v, s) => ebitda(v, s) - v("da", s) - v("interest", s) + v("other", s);
@@ -56,6 +57,7 @@ const ROWS: Row[] = [
   { kind: "line", id: "malls-rev" },
   { kind: "line", id: "offices-rev" },
   { kind: "line", id: "estates-rev" },
+  { kind: "line", id: "leisure-rev" },
   { kind: "calc", label: "Total Revenues", fn: totalRevenues },
   { kind: "line", id: "cos" },
   { kind: "calc", label: "Gross Profit", fn: grossProfit },

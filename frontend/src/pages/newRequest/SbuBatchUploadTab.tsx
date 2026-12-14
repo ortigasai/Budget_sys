@@ -59,7 +59,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
       slot: `${category}-upload`,
       url: `/${apiPath}`,
       form,
-      invalidateKeys: [[apiPath, "mine"]],
+      invalidateKeys: [[apiPath, "mine"], ["my-requests"]],
       onDone: (data) => setActiveBatchId(data.id),
     });
   }
@@ -73,7 +73,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
       slot: `${category}-override`,
       url: `/${apiPath}/${activeBatchId}/upload`,
       form,
-      invalidateKeys: [[apiPath, "mine"]],
+      invalidateKeys: [[apiPath, "mine"], ["my-requests"]],
       onDone: () => refetchActive(),
     });
   }
@@ -95,6 +95,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
     onSuccess: () => {
       refetchActive();
       queryClient.invalidateQueries({ queryKey: [apiPath, "mine"] });
+      queryClient.invalidateQueries({ queryKey: ["my-requests"] });
     },
   });
 

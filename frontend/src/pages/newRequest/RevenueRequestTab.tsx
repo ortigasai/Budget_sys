@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../context/AuthContext";
 import { sfSbus } from "../../lib/groupScope";
-import { api, SBU_OPTIONS, type Company, type RevenueBatchDetail, type Sbu } from "../../api/client";
+import { api, downloadFile, downloadErrorMessage, SBU_OPTIONS, type Company, type RevenueBatchDetail, type Sbu } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
 import { SectionLabel } from "../../components/TabBar";
 import { useFiscalYear } from "../../lib/fiscalCycle";
@@ -198,9 +198,18 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-            <a href="/api/revenue-batches/template" className="rounded-md border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100">
+            {/* A plain <a href="/api/..."> link carries no login token, so the
+                server answered "Authentication required" - download through
+                the signed-in API client instead, like the other SBU templates. */}
+            <button
+              type="button"
+              onClick={() =>
+                downloadFile("/revenue-batches/template", "Budgeting System_Revenue Budget Request Template.xlsx").catch((e) => setError(downloadErrorMessage(e, "Failed to download the template.")))
+              }
+              className="rounded-md border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100"
+            >
               Open Template
-            </a>
+            </button>
             <label className={`rounded-md border px-4 py-2 text-sm font-medium ${canUpload ? "cursor-pointer border-slate-300 text-slate-700 hover:bg-slate-100" : "cursor-not-allowed border-slate-200 text-slate-400"}`}>
               {uploadTask?.status === "uploading" ? `Uploading… ${uploadTask.progress}%` : "Upload Completed Template"}
               <input

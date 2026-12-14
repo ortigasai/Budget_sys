@@ -1,5 +1,5 @@
 import type { BudgetRequest, Sbu } from "../api/client";
-import { INPUT_LINES, columnsFor, fmt } from "./BoardApprovedGrid";
+import { INPUT_LINES, REVENUE_LINE_IDS, columnsFor, fmt } from "./BoardApprovedGrid";
 
 // Read-only sections for the All SBUs view of the Consolidated P&L, one table per section, one column per SBU:
 //   - Total Approved and Proposed = finalized (approved) amounts + pending proposed amounts, net of budget cuts.
@@ -16,7 +16,7 @@ const cellKey = (category: string, column: Sbu) => `${category}|${column}`;
 // G&A is stored with no SBU but sits in the Corporate column.
 const columnOf = (category: string, sbu: Sbu | null): Sbu | null => (category === "GAE" ? "CORPORATE" : sbu);
 
-const REVENUE_IDS = ["dev", "malls-rev", "offices-rev", "estates-rev"];
+const REVENUE_IDS = REVENUE_LINE_IDS;
 
 // Same row order as the Board-Approved grid.
 const ROWS: Row[] = [

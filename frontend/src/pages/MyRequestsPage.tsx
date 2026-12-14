@@ -3,9 +3,9 @@ import { SortableHeader } from "../components/SortableHeader";
 import { ColumnFilterCell, FilterStatus } from "../components/ColumnFilters";
 import { useColumnFilters } from "../lib/useColumnFilters";
 import { useTableSort } from "../lib/useTableSort";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, downloadFile, requestLineDisplay, type AdditionalHeadcountRequest, type BudgetRequest, type DoeBatchDetail, type MobilePhoneBudgetRequest, type NewExpenseRequest, type Office365AccountRequest, type RevenueBatchSummary } from "../api/client";
+import { api, downloadFile, requestLineDisplay, type AdditionalHeadcountRequest, type BudgetRequest, type MobilePhoneBudgetRequest, type NewExpenseRequest, type Office365AccountRequest, type RevenueBatchSummary } from "../api/client";
 import { STAGE_LABELS, StatusBadge } from "../components/StatusBadge";
 import { PageHeader } from "../components/PageHeader";
 import { ApproverPicker } from "../components/ApproverPicker";
@@ -47,16 +47,20 @@ const MY_REQUEST_COLUMNS = [
 // top-level rows.
 // Note 11 §16 follow-up - Revenue's own "My Revenue Requests" list (inside
 // the New Request/Forecast Revenue tab) was removed; revenue batches now
-// show here as a third row kind instead, same as headcount above. DOE's
-// analogous "Upload Template" flow (now generalized - see
-// SbuBatchUploadTab.tsx/doeBatches.ts's createSbuBatchRouter - to also cover
-// Commission/Cost of Sales/Depreciation & Amortization/Interest Expense)
-// adds a fourth kind, but only for batches still in DRAFT - once a batch is
-// submitted its rows fan out into that category's normal per-row review
-// (unlike Revenue, which always keeps a batch's rows in lockstep, even once
-// APPROVED), so a submitted batch's rows just show up as ordinary "budget"
-// rows below, same as a manually-created request of that category always
-// has.
+// show here as a third row kind instead, same as headcount above. The SBU
+// Budget "Upload Template" flow (DOE/Commission/Cost of Sales/Depreciation &
+// Amortization/Interest Expense - see SbuBatchUploadTab.tsx/doeBatches.ts's
+// createSbuBatchRouter) adds a fourth kind: one row per uploaded template, at
+// every stage. Its lines still fan out into the category's normal per-line
+// review once submitted, so the row shows each stage its lines are at and
+// can be expanded to list (and open) the lines themselves.
+// SBU Budget (Upload Template) uploads - DOE, Commission, Cost of Sales,
+// Depreciation & Amortization, Interest Expense - show as ONE row per uploaded
+// template, at every stage (draft or submitted), instead of one row per
+// CC/GL line. The lines are still separate requests with their own review
+// chain; they're listed underneath the upload's row on demand.
+type SbuUploadRow = { kind: "sbu-upload"; id: string; createdAt: string; rows: BudgetRequest[]; tab: string; label: string; sourceFileRef: string };
+
 type TopLevelRow =
   | { kind: "budget"; id: string; createdAt: string; data: BudgetRequest }
   | {
@@ -68,7 +72,44 @@ type TopLevelRow =
       mobilePhone: MobilePhoneBudgetRequest | null;
     }
   | { kind: "revenue"; id: string; createdAt: string; data: RevenueBatchSummary }
-  | { kind: "sbu-batch"; id: string; createdAt: string; data: DoeBatchDetail; tab: string; label: string };
+  | SbuUploadRow;
+
+const SBU_TYPE_BY_CATEGORY = new Map<string, (typeof SBU_BATCH_TYPES)[number]>(SBU_BATCH_TYPES.map((t) => [t.category, t]));
+const byTicket = (a: BudgetRequest, b: BudgetRequest) => (a.ticketNumber ?? "").localeCompare(b.ticketNumber ?? "", undefined, { numeric: true });
+
+// "BS-27-805 – BS-27-808" for an upload's lines (first and last, numerically).
+function valueRange(values: (string | null | undefined)[]) {
+  const v = values.filter((x): x is string => !!x).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (v.length === 0) return null;
+  return v.length === 1 || v[0] === v[v.length - 1] ? v[0] : `${v[0]} – ${v[v.length - 1]}`;
+}
+
+function uploadTotals(rows: BudgetRequest[]) {
+  const proposed = rows.reduce((s, r) => s + r.proposedAmount, 0);
+  const cut = rows.reduce((s, r) => s + r.budgetCutAmount, 0);
+  return { proposed, cut, approved: proposed - cut };
+}
+
+// Each stage an upload's lines are at, with how many lines are there.
+function stageCounts(rows: BudgetRequest[]) {
+  const counts = new Map<string, number>();
+  for (const r of rows) counts.set(r.currentStage, (counts.get(r.currentStage) ?? 0) + 1);
+  return [...counts.entries()];
+}
+
+// Ids of a row's requests that can still be submitted/cancelled from here.
+function openRequestIds(row: TopLevelRow): string[] {
+  if (row.kind === "budget") return TERMINAL_STAGES.has(row.data.currentStage) ? [] : [row.id];
+  if (row.kind === "sbu-upload") return row.rows.filter((r) => !TERMINAL_STAGES.has(r.currentStage)).map((r) => r.id);
+  return [];
+}
+
+function sbuUploadLabel(row: SbuUploadRow) {
+  const n = row.rows.length;
+  return `${row.rows[0]?.sbu ?? "SBU"} template upload — ${n} line${n === 1 ? "" : "s"}`;
+}
+
+const amount = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 
 const NEW_EXPENSE_STATUS: Record<NewExpenseRequest["status"], { label: string; className: string }> = {
   PENDING: { label: "Pending - Budget Officer", className: "bg-amber-100 text-amber-800" },
@@ -147,23 +188,6 @@ export function MyRequestsPage() {
     queryKey: ["revenue-batches", "mine"],
     queryFn: async () => (await api.get<RevenueBatchSummary[]>("/revenue-batches/mine")).data,
   });
-  // One query per SBU-batch category (DOE, Commission, Cost of Sales,
-  // Depreciation & Amortization, Interest Expense) - same query keys each
-  // category's own SbuBatchUploadTab mutations already invalidate.
-  const sbuBatchQueries = useQueries({
-    queries: SBU_BATCH_TYPES.map((t) => ({
-      queryKey: [t.apiPath, "mine"],
-      queryFn: async () => (await api.get<DoeBatchDetail[]>(`/${t.apiPath}/mine`)).data,
-    })),
-  });
-  const sbuBatchLoading = sbuBatchQueries.some((q) => q.isLoading);
-  const sbuBatchRows = useMemo(
-    () =>
-      SBU_BATCH_TYPES.flatMap((t, i) => (sbuBatchQueries[i].data ?? []).map((r) => ({ kind: "sbu-batch" as const, id: r.id, createdAt: r.createdAt, data: r, tab: t.tab, label: t.label }))),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sbuBatchQueries.map((q) => q.data)]
-  );
-
   // Revenue rows are always shown as the aggregated "revenue" batch row
   // below (every stage, including APPROVED) rather than individually -
   // /budget-requests/my-requests returns every BudgetRequest unfiltered, so
@@ -171,10 +195,33 @@ export function MyRequestsPage() {
   // inside its batch row.
   const displayedBudgetRequests = useMemo(() => budgetRequests.filter((r) => r.requestCategory !== "REVENUE"), [budgetRequests]);
 
-  const isLoading = budgetLoading || headcountLoading || office365Loading || mobilePhoneLoading || revenueLoading || sbuBatchLoading;
+  // Lines from an SBU template upload are grouped into one row per upload;
+  // everything else stays one row per request.
+  const { plainBudgetRequests, sbuUploadRows } = useMemo(() => {
+    const plain: BudgetRequest[] = [];
+    const groups = new Map<string, SbuUploadRow>();
+    for (const r of displayedBudgetRequests) {
+      const type = r.bulkUploadBatch ? SBU_TYPE_BY_CATEGORY.get(r.requestCategory) : undefined;
+      if (!type || !r.bulkUploadBatch) {
+        plain.push(r);
+        continue;
+      }
+      const group = groups.get(r.bulkUploadBatch.id);
+      if (group) {
+        group.rows.push(r);
+        if (r.createdAt < group.createdAt) group.createdAt = r.createdAt;
+      } else {
+        groups.set(r.bulkUploadBatch.id, { kind: "sbu-upload", id: r.bulkUploadBatch.id, createdAt: r.createdAt, rows: [r], tab: type.tab, label: type.label, sourceFileRef: r.bulkUploadBatch.sourceFileRef });
+      }
+    }
+    for (const g of groups.values()) g.rows.sort(byTicket);
+    return { plainBudgetRequests: plain, sbuUploadRows: [...groups.values()] };
+  }, [displayedBudgetRequests]);
+
+  const isLoading = budgetLoading || headcountLoading || office365Loading || mobilePhoneLoading || revenueLoading;
   const rows = useMemo<TopLevelRow[]>(() => {
     const combined: TopLevelRow[] = [
-      ...displayedBudgetRequests.map((r) => ({ kind: "budget" as const, id: r.id, createdAt: r.createdAt, data: r })),
+      ...plainBudgetRequests.map((r) => ({ kind: "budget" as const, id: r.id, createdAt: r.createdAt, data: r })),
       ...headcountRequests.map((r) => ({
         kind: "headcount" as const,
         id: r.id,
@@ -184,12 +231,12 @@ export function MyRequestsPage() {
         mobilePhone: mobilePhoneRequests.find((m) => m.additionalHeadcountRequest.id === r.id) ?? null,
       })),
       ...revenueBatches.map((r) => ({ kind: "revenue" as const, id: r.id, createdAt: r.createdAt, data: r })),
-      ...sbuBatchRows,
+      ...sbuUploadRows,
     ];
     return combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [displayedBudgetRequests, headcountRequests, office365Requests, mobilePhoneRequests, revenueBatches, sbuBatchRows]);
+  }, [plainBudgetRequests, headcountRequests, office365Requests, mobilePhoneRequests, revenueBatches, sbuUploadRows]);
 
-  const totalCount = displayedBudgetRequests.length + headcountRequests.length + office365Requests.length + mobilePhoneRequests.length + revenueBatches.length + sbuBatchRows.length;
+  const totalCount = plainBudgetRequests.length + headcountRequests.length + office365Requests.length + mobilePhoneRequests.length + revenueBatches.length + sbuUploadRows.length;
 
   // What each column shows, per row kind - shared by sorting and the per-column filters.
   const getValue = useCallback((row: TopLevelRow, key: string): string | number | null => {
@@ -197,11 +244,24 @@ export function MyRequestsPage() {
       const d = row.data;
       return { type: manpowerTypeLabel(d), item: manpowerItemLabel(d), stage: STAGE_LABELS[d.currentStage] ?? d.currentStage }[key] ?? null;
     }
-    if (row.kind === "revenue" || row.kind === "sbu-batch") {
+    if (row.kind === "revenue") {
       const d = row.data;
-      const item = `${d.sbu} — ${d.company?.name ?? "—"}${row.kind === "sbu-batch" ? ` (${d.rowCount} line${d.rowCount === 1 ? "" : "s"})` : ""}`;
-      const stage = row.kind === "revenue" ? (REVENUE_STAGE_LABELS[d.currentStage] ?? d.currentStage) : (STAGE_LABELS[d.currentStage] ?? d.currentStage);
-      return { type: row.kind === "revenue" ? "Revenue" : `${row.label} (Draft)`, item, proposed: d.totalAmount, stage }[key] ?? null;
+      return { type: "Revenue", item: `${d.sbu} — ${d.company?.name ?? "—"}`, proposed: d.totalAmount, stage: REVENUE_STAGE_LABELS[d.currentStage] ?? d.currentStage }[key] ?? null;
+    }
+    if (row.kind === "sbu-upload") {
+      const totals = uploadTotals(row.rows);
+      return (
+        {
+          type: row.label,
+          item: sbuUploadLabel(row),
+          ticket: valueRange(row.rows.map((r) => r.ticketNumber)),
+          budgetCode: valueRange(row.rows.map((r) => requestLineDisplay(r).budgetCode)),
+          proposed: totals.proposed,
+          cut: totals.cut,
+          approved: totals.approved,
+          stage: stageCounts(row.rows).map(([s]) => STAGE_LABELS[s] ?? s).join(", "),
+        }[key] ?? null
+      );
     }
     const d = row.data;
     switch (key) {
@@ -237,12 +297,28 @@ export function MyRequestsPage() {
   // on Submit; left blank, each draft keeps the approver it already has.
   const [bulkApproverId, setBulkApproverId] = useState("");
   const [bulkResult, setBulkResult] = useState<{ action: "SUBMIT" | "CANCEL"; succeeded: number; failed: { id: string; error: string }[] } | null>(null);
-  const selectableIds = useMemo(() => sorted.filter((r) => r.kind === "budget" && !TERMINAL_STAGES.has(r.data.currentStage)).map((r) => r.id), [sorted]);
+  const selectableIds = useMemo(() => sorted.flatMap(openRequestIds), [sorted]);
   const selectedIds = selectableIds.filter((id) => selected.has(id));
   const selectedDraftCount = budgetRequests.filter((r) => selectedIds.includes(r.id) && r.currentStage === "DRAFT").length;
   const allSelected = selectableIds.length > 0 && selectedIds.length === selectableIds.length;
-  const toggleOne = (id: string) =>
+  // Ticking an upload's row selects every open line in it.
+  const toggleMany = (ids: string[]) =>
     setSelected((cur) => {
+      const next = new Set(cur);
+      const allOn = ids.every((id) => next.has(id));
+      for (const id of ids) {
+        if (allOn) next.delete(id);
+        else next.add(id);
+      }
+      return next;
+    });
+  const isRowSelected = (row: TopLevelRow) => {
+    const ids = openRequestIds(row);
+    return ids.length > 0 && ids.every((id) => selected.has(id));
+  };
+  const [expandedUploads, setExpandedUploads] = useState<Set<string>>(new Set());
+  const toggleExpanded = (id: string) =>
+    setExpandedUploads((cur) => {
       const next = new Set(cur);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -360,10 +436,15 @@ export function MyRequestsPage() {
             <tbody>
               {sorted.map((row, i) => (
                 <Fragment key={row.id}>
-                  <tr className={`border-t border-slate-100 ${selected.has(row.id) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : ""}`}>
+                  <tr className={`border-t border-slate-100 ${isRowSelected(row) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : ""}`}>
                     <td className="w-8 px-3 py-2">
-                      {row.kind === "budget" && !TERMINAL_STAGES.has(row.data.currentStage) && (
-                        <input type="checkbox" aria-label={`Select ${row.data.ticketNumber ?? "request"}`} checked={selected.has(row.id)} onChange={() => toggleOne(row.id)} />
+                      {openRequestIds(row).length > 0 && (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${row.kind === "budget" ? row.data.ticketNumber ?? "request" : row.kind === "sbu-upload" ? sbuUploadLabel(row) : "request"}`}
+                          checked={isRowSelected(row)}
+                          onChange={() => toggleMany(openRequestIds(row))}
+                        />
                       )}
                     </td>
                     {row.kind === "budget" ? (
@@ -440,28 +521,72 @@ export function MyRequestsPage() {
                         <td className="px-4 py-2">{REVENUE_STAGE_LABELS[row.data.currentStage] ?? row.data.currentStage}</td>
                       </>
                     ) : (
-                      <>
-                        <td className="px-4 py-2 text-xs font-medium text-slate-500">{row.label} (Draft)</td>
-                        <td className="px-4 py-2">
-                          <Link to={`/requests/new?tab=${row.tab}&batch=${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
-                            {row.data.sbu} — {row.data.company?.name ?? "—"} ({row.data.rowCount} line{row.data.rowCount === 1 ? "" : "s"})
-                          </Link>
-                        </td>
-                        {/* A batch's rows keep their own individual Budget
-                            Code/Budget Cut/Approved Amount once submitted -
-                            this row only exists pre-submit, so N/A for the
-                            same reason Revenue's does above. */}
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 font-medium text-slate-700">{row.data.totalAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2">
-                          <StatusBadge stage={row.data.currentStage} />
-                        </td>
-                      </>
+                      (() => {
+                        const totals = uploadTotals(row.rows);
+                        const stages = stageCounts(row.rows);
+                        const pending = [...new Set(row.rows.flatMap((r) => r.pendingReviewers ?? []))];
+                        return (
+                          <>
+                            <td className="px-4 py-2 text-xs font-medium text-slate-500">{row.label}</td>
+                            <td className="px-4 py-2">
+                              <Link to={`/requests/new?tab=${row.tab}&batch=${row.id}`} className="font-medium text-emerald-800 hover:underline">
+                                {sbuUploadLabel(row)}
+                              </Link>
+                              <button
+                                onClick={() => downloadFile(`/budget-requests/bulk-upload/${row.id}/source-file`, row.sourceFileRef)}
+                                className="block text-xs text-emerald-700 hover:underline"
+                              >
+                                Download source file
+                              </button>
+                              <button type="button" onClick={() => toggleExpanded(row.id)} className="block text-xs text-slate-500 hover:text-slate-700 hover:underline">
+                                {expandedUploads.has(row.id) ? "Hide lines" : `Show ${row.rows.length} line${row.rows.length === 1 ? "" : "s"}`}
+                              </button>
+                            </td>
+                            <td className="px-4 py-2 text-slate-500">{valueRange(row.rows.map((r) => r.ticketNumber)) ?? "—"}</td>
+                            <td className="px-4 py-2 text-slate-500">{valueRange(row.rows.map((r) => requestLineDisplay(r).budgetCode)) ?? "—"}</td>
+                            <td className="px-4 py-2 font-medium text-slate-700">{amount(totals.proposed)}</td>
+                            <td className="px-4 py-2 text-slate-500">{totals.cut > 0 ? amount(totals.cut) : "—"}</td>
+                            <td className="px-4 py-2 font-medium text-emerald-800">{amount(totals.approved)}</td>
+                            <td className="px-4 py-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {stages.map(([stage, count]) => (
+                                  <span key={stage} className="inline-flex items-center gap-1">
+                                    <StatusBadge stage={stage} />
+                                    {stages.length > 1 && <span className="text-xs text-slate-500">×{count}</span>}
+                                  </span>
+                                ))}
+                              </div>
+                              <PendingReviewers names={pending} />
+                            </td>
+                          </>
+                        );
+                      })()
                     )}
                   </tr>
+                  {row.kind === "sbu-upload" &&
+                    expandedUploads.has(row.id) &&
+                    row.rows.map((r) => (
+                      <tr key={r.id} className="border-t border-dashed border-slate-100 bg-slate-50/40">
+                        <td />
+                        <td className="px-4 py-1.5 pl-8 text-xs text-slate-400">
+                          <span className="mr-1 text-slate-300">↳</span>Line
+                        </td>
+                        <td className="px-4 py-1.5">
+                          <Link to={`/requests/${r.id}`} className="text-slate-600 hover:underline">
+                            {requestLineDisplay(r).name}
+                          </Link>
+                        </td>
+                        <td className="px-4 py-1.5 text-slate-500">{r.ticketNumber ?? "—"}</td>
+                        <td className="px-4 py-1.5 text-slate-500">{requestLineDisplay(r).budgetCode ?? "—"}</td>
+                        <td className="px-4 py-1.5 text-slate-600">{amount(r.proposedAmount)}</td>
+                        <td className="px-4 py-1.5 text-slate-500">{r.budgetCutAmount > 0 ? amount(r.budgetCutAmount) : "—"}</td>
+                        <td className="px-4 py-1.5 text-slate-600">{amount(r.proposedAmount - r.budgetCutAmount)}</td>
+                        <td className="px-4 py-1.5">
+                          <StatusBadge stage={r.currentStage} />
+                          <PendingReviewers names={r.pendingReviewers} />
+                        </td>
+                      </tr>
+                    ))}
                   {row.kind === "headcount" && row.office365 && (
                     <tr className="border-t border-dashed border-slate-100 bg-slate-50/40">
                       <td />
