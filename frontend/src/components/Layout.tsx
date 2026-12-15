@@ -15,6 +15,7 @@ import { ADMIN_GROUPS, ADMIN_TABS } from "../pages/admin/AdminConsolePage";
 import { useAccessRequests } from "../pages/admin/AccessRequestsTab";
 import { useUsersWithoutDepartment } from "../pages/admin/MissingDepartmentNotice";
 import { AdminConsoleSearch } from "./AdminConsoleSearch";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 const linkClass = ({ isActive }: { isActive: boolean }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${isActive ? "bg-emerald-700 text-white shadow-sm shadow-emerald-700/30" : "text-slate-600 hover:bg-emerald-50 hover:text-emerald-900"}`;
 
@@ -844,7 +845,9 @@ export function Layout() {
 
         <main className="min-w-0 flex-1 overflow-y-auto">
           <div className="px-8 py-6">
-            <Outlet />
+            <ErrorBoundary resetKey={location.pathname + location.search}>
+              <Outlet />
+            </ErrorBoundary>
           </div>
         </main>
       </div>

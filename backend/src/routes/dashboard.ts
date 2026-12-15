@@ -12,6 +12,16 @@ import { NPC_SBU_OPTIONS } from "../lib/npcSbu";
 
 export const dashboardRouter = Router();
 
+// The SBU Budget Upload Template's categories, in the Home page's order.
+const SBU_TOTALS_CATEGORIES: RequestCategory[] = [
+  RequestCategory.DOE,
+  RequestCategory.COMMISSION,
+  RequestCategory.REVENUE,
+  RequestCategory.COST_OF_SALES,
+  RequestCategory.DEPRECIATION_AMORTIZATION,
+  RequestCategory.INTEREST_EXPENSE,
+];
+
 dashboardRouter.use(requireAuth);
 
 // The Budget Officer's Home page: company-wide totals instead of one
@@ -48,6 +58,28 @@ dashboardRouter.get(
     const npcApproved = npcRequests.filter((r) => r.currentStage === "APPROVED").reduce((s, r) => s + r.proposedAmount - r.budgetCutAmount, 0);
     const npcProposed = npcRequests.filter((r) => r.currentStage !== "APPROVED").reduce((s, r) => s + r.proposedAmount - r.budgetCutAmount, 0);
 
+    // SBU Budget, one line per SBU Budget Upload Template category: the
+    // Board-Approved figure (latest per SBU, all SBUs added up) against that
+    // category's requests - counted the same way as NPC above.
+    const sbuRequests = await prisma.budgetRequest.findMany({
+      where: { requestCategory: { in: SBU_TOTALS_CATEGORIES }, fiscalYear, currentStage: { notIn: NPC_UNCOUNTED_STAGES } },
+      select: { requestCategory: true, proposedAmount: true, budgetCutAmount: true, currentStage: true },
+    });
+    const sbu = SBU_TOTALS_CATEGORIES.map((category) => {
+      const latestPerSbu = new Map<string, number>();
+      for (const h of history) {
+        if (h.requestCategory !== category) continue;
+        const k = h.sbu ?? "";
+        if (!latestPerSbu.has(k)) latestPerSbu.set(k, h.amount);
+      }
+      const boardApproved = latestPerSbu.size ? [...latestPerSbu.values()].reduce((s, v) => s + v, 0) : null;
+      const rows = sbuRequests.filter((r) => r.requestCategory === category);
+      const net = (list: typeof rows) => list.reduce((s, r) => s + r.proposedAmount - r.budgetCutAmount, 0);
+      const approved = net(rows.filter((r) => r.currentStage === "APPROVED"));
+      const proposed = net(rows.filter((r) => r.currentStage !== "APPROVED"));
+      return { category, boardApproved, approved, proposed, requestCount: rows.length, available: (boardApproved ?? 0) - approved - proposed };
+    });
+
     res.json({
       fiscalYear,
       gae: {
@@ -66,6 +98,7 @@ dashboardRouter.get(
         requestCount: npcRequests.length,
         available: (boardNpc ?? 0) - npcApproved - npcProposed,
       },
+      sbu,
     });
   })
 );

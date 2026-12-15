@@ -6,7 +6,7 @@ import { determineRequiresCfoApproval } from "./mobilePolicyService";
 import { getFiscalCycle } from "../lib/fiscalCycle";
 import { uploadCostCenterPlanning } from "./sapMockAdapter";
 import type { AuthedUser } from "../middleware/auth";
-import { assigneeForStage, canActOnStage, chainFor, isCustomGaeRequest, nextStageAfter, previousStageBefore, type ChainRequest } from "./approvalChain";
+import { assigneeForStage, canActOnStage, chainFor, isCustomGaeRequest, nextStageAfter, previousStageBefore, SBU_BATCH_CATEGORIES, sfSelfSkips, type ChainRequest } from "./approvalChain";
 
 const DUE_DATE_STAGE_LABELS: Record<DueDateStage, string> = {
   FINALIZE_FORECAST: "Finalize Forecast",
@@ -164,7 +164,11 @@ export async function submitRequest(requestId: string) {
     !isCustomGaeRequest(request) &&
     !!request.expenseLineItem &&
     (await prisma.roleAssignment.count({ where: { departmentId: request.expenseLineItem.ownerDepartmentId, roleType: "CENTRALIZED_DEPARTMENT_HEAD_2" } })) > 0;
-  const chainReq = { ...request, requiresCfoApproval, ownDeptInitiated, centralizedHead2Review };
+  // SBU Budget Upload Template: no approving your own upload (see sfSelfSkips).
+  const { skipSfValidation, skipSfHeadReview } = SBU_BATCH_CATEGORIES.includes(request.requestCategory)
+    ? await sfSelfSkips(request.createdById, request.sbu)
+    : { skipSfValidation: false, skipSfHeadReview: false };
+  const chainReq = { ...request, requiresCfoApproval, ownDeptInitiated, centralizedHead2Review, skipSfValidation, skipSfHeadReview };
   const chain = chainFor(chainReq);
   if (chain[0] === RequestStage.DEPT_HEAD_REVIEW && !request.departmentHeadId) {
     throw new HttpError(400, 'Select a "Department Head / Approver" for this request.');
@@ -177,7 +181,7 @@ export async function submitRequest(requestId: string) {
   }
   return prisma.budgetRequest.update({
     where: { id: requestId },
-    data: { currentStage: chain[0], status: "IN_REVIEW", requiresCfoApproval, ownDeptInitiated, centralizedHead2Review, assigneeId: assigneeForStage(chainReq, chain[0]) },
+    data: { currentStage: chain[0], status: "IN_REVIEW", requiresCfoApproval, ownDeptInitiated, centralizedHead2Review, skipSfValidation, skipSfHeadReview, assigneeId: assigneeForStage(chainReq, chain[0]) },
   });
 }
 
@@ -519,11 +523,24 @@ export async function submitRevenueBatch(batchId: string) {
     throw new HttpError(400, "The uploaded template's total amount must be greater than 0 to submit.");
   }
 
+  // No approving your own upload: the SBU's Finance Officer skips BU Finance
+  // Officer Review, its Finance Head skips both BU Finance stages.
+  const skips = await sfSelfSkips(rows[0].createdById, rows[0].sbu);
+  const firstStage = revenueStageOrder(skips)[0];
   await prisma.budgetRequest.updateMany({
     where: { bulkUploadBatchId: batchId },
-    data: { currentStage: RequestStage.REVENUE_BU_FINANCE_OFFICER_REVIEW, status: "IN_REVIEW" },
+    data: { currentStage: firstStage, status: "IN_REVIEW", ...skips },
   });
   return revenueBatchRows(batchId);
+}
+
+/** Revenue's stages for this batch, minus the BU Finance stages its requestor skips. */
+function revenueStageOrder(r: { skipSfValidation: boolean; skipSfHeadReview: boolean }, keep?: RequestStage): RequestStage[] {
+  return REVENUE_STAGE_ORDER.filter(
+    (s) =>
+      s === keep ||
+      !((s === RequestStage.REVENUE_BU_FINANCE_OFFICER_REVIEW && r.skipSfValidation) || (s === RequestStage.REVENUE_BU_FINANCE_HEAD_REVIEW && r.skipSfHeadReview))
+  );
 }
 
 export async function revenueBatchDecision(
@@ -537,11 +554,12 @@ export async function revenueBatchDecision(
   requireUniformStage(rows, stage);
   await assertDueDateNotPassed(DueDateStage.BCA_AND_FINALIZATION);
 
-  const stageIndex = REVENUE_STAGE_ORDER.indexOf(stage);
+  const order = revenueStageOrder(rows[0], stage);
+  const stageIndex = order.indexOf(stage);
 
   if (decision === "RETURN") {
     if (!comment?.trim()) throw new HttpError(400, "A reason is required to return this batch.");
-    const targetStage = stageIndex === 0 ? RequestStage.DRAFT : REVENUE_STAGE_ORDER[stageIndex - 1];
+    const targetStage = stageIndex === 0 ? RequestStage.DRAFT : order[stageIndex - 1];
     await prisma.reviewDecision.createMany({
       data: rows.map((r) => ({ budgetRequestId: r.id, stage, decision: "RETURN" as const, decidedById: userId, comment })),
     });
@@ -552,7 +570,7 @@ export async function revenueBatchDecision(
     return revenueBatchRows(batchId);
   }
 
-  const isLastStage = stageIndex === REVENUE_STAGE_ORDER.length - 1;
+  const isLastStage = stageIndex === order.length - 1;
 
   // Note 11: the batch's terminal approval (REVENUE_BCA_HEAD_REVIEW) is
   // Revenue's "one click" finalize & upload - no separate button, since this
@@ -600,7 +618,7 @@ export async function revenueBatchDecision(
   });
   await prisma.budgetRequest.updateMany({
     where: { bulkUploadBatchId: batchId },
-    data: { currentStage: REVENUE_STAGE_ORDER[stageIndex + 1] },
+    data: { currentStage: order[stageIndex + 1] },
   });
   return revenueBatchRows(batchId);
 }

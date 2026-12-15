@@ -1,5 +1,6 @@
 import { RequestCategory, RequestStage, RoleType, Sbu } from "@prisma/client";
 import type { AuthedUser } from "../middleware/auth";
+import { prisma } from "../prisma";
 
 // "Budgeting System_Approval Workflow" - the New Request approval chains.
 // Column order in that workbook is the stage order:
@@ -47,6 +48,10 @@ export interface ChainRequest {
   // The line item's owning department has a 2nd Centralized Department Head
   // (set at submission) - adds CENTRALIZED_HEAD_2_REVIEW after the first.
   centralizedHead2Review: boolean;
+  // SBU-batch categories: the requestor is the SBU's Finance Officer / Finance
+  // Head (set at submission - see sfSelfSkips), so those stages are skipped.
+  skipSfValidation: boolean;
+  skipSfHeadReview: boolean;
   assigneeId: string | null;
   createdById: string;
   ownDeptInitiated: boolean;
@@ -105,10 +110,16 @@ export function isOwnCentralizedHead(r: Pick<ChainRequest, "createdById" | "cent
 }
 
 /** The ordered stages after DRAFT for this request (the last is always BUDGET_OFFICER_REVIEW - Finalize & Upload). */
-export function chainFor(r: ChainRequest, opts: { keepL1?: boolean; keepHead?: boolean } = {}): RequestStage[] {
+export function chainFor(r: ChainRequest, opts: { keep?: RequestStage } = {}): RequestStage[] {
   const S = RequestStage;
   if (SBU_BATCH_CATEGORIES.includes(r.requestCategory)) {
-    return [S.SF_VALIDATION, S.SF_HEAD_REVIEW, S.BUDGET_OFFICER_REVIEW];
+    // No self-approval: an upload by the SBU's Finance Officer goes straight to
+    // the Finance Head, and one by the Finance Head straight to the Budget Officer.
+    const chain: RequestStage[] = [];
+    if (opts.keep === S.SF_VALIDATION || !r.skipSfValidation) chain.push(S.SF_VALIDATION);
+    if (opts.keep === S.SF_HEAD_REVIEW || !r.skipSfHeadReview) chain.push(S.SF_HEAD_REVIEW);
+    chain.push(S.BUDGET_OFFICER_REVIEW);
+    return chain;
   }
   if (r.requestCategory === RequestCategory.NPC) {
     // Per the revised "Budgeting System_Approval Workflow": Budget Officer
@@ -136,10 +147,10 @@ export function chainFor(r: ChainRequest, opts: { keepL1?: boolean; keepHead?: b
   // role lookup (see assigneeForStage below). Skipped when that reviewer is
   // the requestor themselves - they'd only be forwarding their own request -
   // so it goes straight to the Centralized Department Head.
-  if (opts.keepL1 || !isOwnL1Reviewer(r)) chain.push(S.CENTRALIZED_L1_REVIEW);
+  if (opts.keep === S.CENTRALIZED_L1_REVIEW || !isOwnL1Reviewer(r)) chain.push(S.CENTRALIZED_L1_REVIEW);
   // Likewise no self-approval: skipped when the requestor is the Centralized
   // Department Head it would go to.
-  if (opts.keepHead || !isOwnCentralizedHead(r)) chain.push(S.CENTRALIZED_HEAD_REVIEW);
+  if (opts.keep === S.CENTRALIZED_HEAD_REVIEW || !isOwnCentralizedHead(r)) chain.push(S.CENTRALIZED_HEAD_REVIEW);
   // Departments with a 2nd Centralized Department Head (e.g. Tax, Corporate
   // Finance) review twice: their first head, then the 2nd head.
   if (r.centralizedHead2Review) chain.push(S.CENTRALIZED_HEAD_2_REVIEW);
@@ -150,14 +161,26 @@ export function chainFor(r: ChainRequest, opts: { keepL1?: boolean; keepHead?: b
   return chain;
 }
 
-// A request already sitting at Centralized L1 Review or Centralized Head
-// Review (e.g. reassigned there to someone else, or there before the
-// self-approval skips existed) still moves on from it normally, even when its
-// chain would now skip that stage.
-const keepCurrent = (stage: RequestStage) => ({
-  keepL1: stage === RequestStage.CENTRALIZED_L1_REVIEW,
-  keepHead: stage === RequestStage.CENTRALIZED_HEAD_REVIEW,
-});
+// A request already sitting at a stage its chain would now skip (e.g.
+// reassigned there to someone else, or there before the self-approval skips
+// existed) still moves on from it normally.
+const keepCurrent = (stage: RequestStage) => ({ keep: stage });
+
+/**
+ * SBU Budget Upload Template: which SBU Finance stages to skip because the
+ * requestor holds that role for the request's SBU - Finance Head skips both,
+ * Finance Officer skips SBU Finance Validation only.
+ */
+export async function sfSelfSkips(createdById: string, sbu: Sbu | null): Promise<{ skipSfValidation: boolean; skipSfHeadReview: boolean }> {
+  if (!sbu) return { skipSfValidation: false, skipSfHeadReview: false };
+  const roles = await prisma.sbuRoleAssignment.findMany({
+    where: { userId: createdById, sbu, roleType: { in: [RoleType.BU_FINANCE_OFFICER, RoleType.BU_FINANCE_HEAD] } },
+    select: { roleType: true },
+  });
+  const isHead = roles.some((r) => r.roleType === RoleType.BU_FINANCE_HEAD);
+  const isOfficer = roles.some((r) => r.roleType === RoleType.BU_FINANCE_OFFICER);
+  return { skipSfValidation: isHead || isOfficer, skipSfHeadReview: isHead };
+}
 
 export function nextStageAfter(r: ChainRequest, stage: RequestStage): RequestStage | null {
   const chain = chainFor(r, keepCurrent(stage));

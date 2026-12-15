@@ -14,6 +14,7 @@ import { assertCycleOpen, isPostUploadReviewerError, submitRequest } from "../se
 import { getFiscalCycle } from "../lib/fiscalCycle";
 import { nextBudgetCode, nextTicketNumber, sbuBudgetCodePrefix } from "../lib/budgetCode";
 import { sbuBatchCategoryLabel } from "../lib/sbuBatchCategories";
+import { CONSO_ONLY_CATEGORIES, CONSO_TEAM_NAMES, isConsoTeamMember } from "../lib/consoTeam";
 import { parseRevenueTemplate, type RevenueTemplateRow } from "../lib/revenueTemplate";
 
 // DOE's own "Upload Template" flow - same draft-first, review-as-one-batch
@@ -107,6 +108,9 @@ router.post(
     const departmentId = req.user!.departmentId;
     if (!departmentId) throw new HttpError(400, "Your account has no assigned department to originate a request from.");
 
+    if (CONSO_ONLY_CATEGORIES.includes(category) && !isConsoTeamMember(req.user)) {
+      throw new HttpError(403, `${sbuBatchCategoryLabel(category)} is uploaded by the Conso Team (${CONSO_TEAM_NAMES.join(" and ")}).`);
+    }
     const { sbu, companyId, fiscalYear } = uploadFieldsSchema.parse(req.body);
     await assertSfSbu(req.user!, sbu);
     if (companyId) {

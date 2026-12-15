@@ -798,6 +798,13 @@ model BudgetRequest {
   // centralized department skips the Department Head and Centralized
   // Requestor stages - it goes straight to the Centralized Department Head.
   ownDeptInitiated      Boolean       @default(false)
+  // SBU Budget Upload Template (DOE, Commission, Cost of Sales, D&A, Interest
+  // Expense, Revenue): set at submission so no one approves their own upload.
+  // A requestor who is the SBU's Finance Officer skips SBU Finance Validation
+  // (straight to the SBU Finance Head); one who is the SBU's Finance Head skips
+  // both SBU Finance stages (straight to the Budget Officer).
+  skipSfValidation      Boolean       @default(false)
+  skipSfHeadReview      Boolean       @default(false)
   budgetCutAmount        Float        @default(0)
   isOverBudget           Boolean      @default(false)
   // Set at submit time when this is an over-limit Mobile Phone request;

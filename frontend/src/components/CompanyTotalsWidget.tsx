@@ -6,7 +6,17 @@ interface CompanyTotals {
   fiscalYear: number;
   gae: { departmentCount: number; cap: number; actualsYtd2026: number; remainingForecast2026: number; portalRequests: number; remainingPool: number; boardApproved: number | null };
   npc: { boardApproved: number | null; approved: number; proposed: number; requestCount: number; available: number };
+  sbu: { category: string; boardApproved: number | null; approved: number; proposed: number; requestCount: number; available: number }[];
 }
+
+const SBU_CATEGORY_LABELS: Record<string, string> = {
+  DOE: "Direct Operating Expenses (DOE)",
+  COMMISSION: "Commission",
+  REVENUE: "Revenue",
+  COST_OF_SALES: "Cost of Sales",
+  DEPRECIATION_AMORTIZATION: "Depreciation & Amortization",
+  INTEREST_EXPENSE: "Interest Expense",
+};
 
 const peso = (n: number) => (n < 0 ? `(${Math.round(-n).toLocaleString()})` : Math.round(n).toLocaleString());
 
@@ -92,6 +102,46 @@ export function CompanyTotalsWidget({ fiscalYear }: { fiscalYear: number }) {
           <Tile label="Available NPC Budget" value={peso(npc.available)} tone={npc.available < 0 ? "red" : "emerald"} />
           <Tile label="Proposed (in review)" value={peso(npc.proposed)} tone="amber" />
         </div>
+      </section>
+
+      {/* One line per SBU Budget Upload Template category, all SBUs added up -
+          same measures as the NPC tiles above. */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-700">SBU Budget - Board-Approved Budget</h2>
+          <Link to="/step5?category=SBU" className="text-[11px] font-semibold text-emerald-700 hover:underline">
+            Consolidated Board-Approved P&amp;L →
+          </Link>
+        </div>
+        <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-600">
+              <tr>
+                <th className="px-3 py-2 text-left font-semibold">Category</th>
+                <th className="px-3 py-2 text-right font-semibold">{fiscalYear} Board-Approved</th>
+                <th className="px-3 py-2 text-right font-semibold text-blue-800">Total Approved and Proposed</th>
+                <th className="px-3 py-2 text-right font-semibold text-emerald-800">Available</th>
+                <th className="px-3 py-2 text-right font-semibold text-amber-800">Proposed (in review)</th>
+                <th className="px-3 py-2 text-right font-semibold"># Requests</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.sbu.map((c) => (
+                <tr key={c.category} className="border-t border-slate-100">
+                  <td className="px-3 py-2 text-slate-700">{SBU_CATEGORY_LABELS[c.category] ?? c.category}</td>
+                  <td className="px-3 py-2 text-right font-semibold tabular-nums text-slate-800">{c.boardApproved === null ? "Not set" : peso(c.boardApproved)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-blue-800">{peso(c.approved + c.proposed)}</td>
+                  <td className={`px-3 py-2 text-right font-semibold tabular-nums ${c.available < 0 ? "text-red-700" : "text-emerald-800"}`}>{peso(c.available)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-amber-800">{peso(c.proposed)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-slate-600">{c.requestCount.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
+          All SBUs added up. Requests are net of budget cuts; drafts, returned, disapproved and cancelled ones aren't counted. Available is Board-Approved less Total Approved and Proposed.
+        </p>
       </section>
     </div>
   );

@@ -9,6 +9,7 @@ import { SectionLabel } from "../../components/TabBar";
 import { StatusBadge } from "../../components/StatusBadge";
 import { useFiscalYear } from "../../lib/fiscalCycle";
 import { startUpload, useUploadTaskBySlot } from "../../lib/uploadManager";
+import { CONSO_ONLY_CATEGORIES, CONSO_TEAM_NAMES, isConsoTeamMember } from "../../lib/consoTeam";
 
 function peso(n: number) {
   return `${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
@@ -100,14 +101,22 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
   });
 
   // Board-Approved figure for this category and the batch's SBU (latest history row wins).
-  const { data: boardHistory = [] } = useQuery({
+  // Same query key - and so the same cached shape, the whole response - as the
+  // Revenue tab and Step 5 page. (This tab used to cache just .history under
+  // that key, which crashed the Revenue tab whenever it was opened after this
+  // one and an SBU was picked.)
+  const { data: boardBudget } = useQuery({
     queryKey: ["board-approved-budget", FISCAL_YEAR],
-    queryFn: async () => (await api.get<{ history: { requestCategory: string; sbu: string | null; amount: number }[] }>(`/admin/board-approved-budget?fiscalYear=${FISCAL_YEAR}`)).data.history,
+    queryFn: async () => (await api.get<{ history: { requestCategory: string; sbu: string | null; amount: number }[] }>(`/admin/board-approved-budget?fiscalYear=${FISCAL_YEAR}`)).data,
   });
+  const boardHistory = boardBudget?.history ?? [];
   const boardApproved = activeBatch
     ? boardHistory.find((h) => h.requestCategory === category && h.sbu === activeBatch.sbu)?.amount ?? null
     : null;
-  const canUpload = !!sbu;
+  // D&A and Interest Expense: only the Conso Team may upload (enforced by the backend too).
+  const consoOnly = CONSO_ONLY_CATEGORIES.includes(category);
+  const blocked = consoOnly && !isConsoTeamMember(authUser);
+  const canUpload = !!sbu && !blocked;
   const isDraft = activeBatch?.currentStage === "DRAFT";
   const [frozenHeaderEl, setFrozenHeaderEl] = useState<HTMLDivElement | null>(null);
   const [frozenHeaderHeight, setFrozenHeaderHeight] = useState(0);
@@ -136,12 +145,23 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
       {!activeBatch && (
         <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
           <SectionLabel>Upload Template</SectionLabel>
+          {consoOnly && (
+            <div className="mb-3 rounded border border-red-200 bg-red-50 p-2 text-sm text-red-700">
+              {category === "INTEREST_EXPENSE" ? "Interest Expense" : "Depreciation & Amortization"} is uploaded by the Conso Team ({CONSO_TEAM_NAMES.join(" and ")}).
+              {blocked && " Only they can choose an SBU and upload here."}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-sm font-medium text-slate-600">
                 SBU <span className="text-red-500">*</span>
               </label>
-              <select className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 text-sm" value={sbu} onChange={(e) => setSbu(e.target.value as Sbu)}>
+              <select
+                className={`mt-1 w-full rounded border border-slate-300 px-2 py-1.5 text-sm ${blocked ? "cursor-not-allowed bg-slate-100 text-slate-400" : ""}`}
+                value={sbu}
+                disabled={blocked}
+                onChange={(e) => setSbu(e.target.value as Sbu)}
+              >
                 <option value="">— Select —</option>
                 {SBU_OPTIONS.filter((o) => !mySfSbus || mySfSbus.includes(o.value)).map((o) => (
                   <option key={o.value} value={o.value}>
@@ -155,9 +175,9 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
             <button
               type="button"
-              disabled={!sbu}
+              disabled={!canUpload}
               onClick={() => downloadFile(`/budget-requests/sap-template-blank?requestCategory=${category}&sbu=${sbu}&fiscalYear=${FISCAL_YEAR}`, `SAP Upload Template - ${category}-${sbu} - ${FISCAL_YEAR}.xlsx`).catch((e) => setError(downloadErrorMessage(e, "Failed to download the template.")))}
-              className={`rounded-md border px-4 py-2 text-sm font-medium ${sbu ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "cursor-not-allowed border-slate-200 text-slate-400"}`}
+              className={`rounded-md border px-4 py-2 text-sm font-medium ${canUpload ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100" : "cursor-not-allowed border-slate-200 text-slate-400"}`}
             >
               Open Template
             </button>

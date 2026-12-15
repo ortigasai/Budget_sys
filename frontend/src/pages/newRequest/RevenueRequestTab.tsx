@@ -65,7 +65,10 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
     queryKey: ["board-approved-budget", FISCAL_YEAR],
     queryFn: async () => (await api.get<{ history: BoardBudgetRow[] }>(`/admin/board-approved-budget?fiscalYear=${FISCAL_YEAR}`)).data,
   });
-  const boardAmountForSbu = sbu ? boardBudget?.history.find((h) => h.requestCategory === "REVENUE" && h.sbu === sbu)?.amount : undefined;
+  // Only a real number counts as set - an empty or invalid amount from the
+  // server shows the "not set yet" note instead of breaking the page.
+  const rawBoardAmount = sbu ? boardBudget?.history?.find((h) => h.requestCategory === "REVENUE" && h.sbu === sbu)?.amount : undefined;
+  const boardAmountForSbu = typeof rawBoardAmount === "number" && Number.isFinite(rawBoardAmount) ? rawBoardAmount : undefined;
 
   const { data: activeBatch, refetch: refetchActive } = useQuery({
     queryKey: ["revenue-batches", activeBatchId],
