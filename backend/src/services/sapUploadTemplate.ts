@@ -83,6 +83,19 @@ export async function buildSapUploadTemplate(req: SapTemplateRequest): Promise<{
     r++;
   }
 
+  // The template's own total cell (e.g. Revenue's E1 = SUM(C9:N50)) only reaches its last
+  // sample row - widen it so it covers every row written here and rows a requestor adds.
+  const lastTotalRow = Math.max(r - 1, headerRow + 1000);
+  for (let row = 1; row < headerRow; row++) {
+    for (let c = 1; c <= 14; c++) {
+      const cell = ws.getCell(row, c);
+      const formula = cell.formula;
+      if (formula && /^SUM\(C\d+:N\d+\)$/i.test(formula)) {
+        cell.value = { formula: `SUM(C${headerRow + 1}:N${lastTotalRow})` } as ExcelJS.CellFormulaValue;
+      }
+    }
+  }
+
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   const label = req.sbu ? `${req.requestCategory}-${req.sbu}` : req.requestCategory;
   return { buffer, filename: `SAP Upload Template - ${label} - ${req.fiscalYear}.xlsx` };

@@ -172,7 +172,7 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
                 <div className="mt-1 text-xs text-slate-500">
                   {boardAmountForSbu !== undefined ? (
                     <>
-                      {FISCAL_YEAR} Board-Approved Budget: <span className="font-semibold text-emerald-700">{peso(boardAmountForSbu)}</span> — your template's grand total (cell O1) must tie up with this figure.
+                      {FISCAL_YEAR} Board-Approved Budget: <span className="font-semibold text-emerald-700">{peso(boardAmountForSbu)}</span> — your template's total (January to December, all rows) must tie up with this figure.
                     </>
                   ) : (
                     <span className="text-red-600">The Budget Officer hasn't set the {FISCAL_YEAR} Board-Approved Budget for this SBU yet — uploads will be rejected until they do.</span>
@@ -198,13 +198,16 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
-            {/* A plain <a href="/api/..."> link carries no login token, so the
-                server answered "Authentication required" - download through
-                the signed-in API client instead, like the other SBU templates. */}
+            {/* The blank SAP Revenue upload template (Profit Center / Account Number,
+                Jan-Dec), with the Fiscal Year set to the year being budgeted - the same
+                download the other SBU tabs use, through the signed-in API client. */}
             <button
               type="button"
               onClick={() =>
-                downloadFile("/revenue-batches/template", "Budgeting System_Revenue Budget Request Template.xlsx").catch((e) => setError(downloadErrorMessage(e, "Failed to download the template.")))
+                downloadFile(
+                  `/budget-requests/sap-template-blank?requestCategory=REVENUE${sbu ? `&sbu=${sbu}` : ""}&fiscalYear=${FISCAL_YEAR}`,
+                  `SAP Upload Template - REVENUE${sbu ? `-${sbu}` : ""} - ${FISCAL_YEAR}.xlsx`
+                ).catch((e) => setError(downloadErrorMessage(e, "Failed to download the template.")))
               }
               className="rounded-md border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800 hover:bg-emerald-100"
             >

@@ -67,14 +67,17 @@ export function createSbuBatchRouter(category: RequestCategory): Router {
     sbu: Sbu,
     createdById: string,
     targetCalendarYear: number,
-    parsedRows: RevenueTemplateRow[]
+    parsedRows: RevenueTemplateRow[],
+    // The upload's one Ticket #, shared by all its lines; a fresh one when not given.
+    ticketNumber?: string
   ) {
+    const uploadTicket = ticketNumber ?? (await nextTicketNumber(targetCalendarYear));
     for (const row of parsedRows) {
       // Same fresh-Budget-Code-per-row convention the old one-shot DOE bulk
       // upload used (lib/budgetCode.ts) - this upload is many independent
       // requests riding through review together, not one combined total.
+      // The Ticket # is per upload, not per row.
       const budgetCode = await nextBudgetCode(sbuBudgetCodePrefix(sbu), targetCalendarYear);
-      const ticketNumber = await nextTicketNumber(targetCalendarYear);
       await prisma.budgetRequest.create({
         data: {
           departmentId,
@@ -87,7 +90,7 @@ export function createSbuBatchRouter(category: RequestCategory): Router {
           requestCategory: category,
           sbu,
           budgetCode,
-          ticketNumber,
+          ticketNumber: uploadTicket,
           bulkUploadBatchId: batchId,
           createdById,
         },
@@ -168,7 +171,9 @@ router.post(
         },
       }),
     ]);
-    await createBatchRows(batch.id, batch.departmentId, batch.fiscalYear, batch.sbu, req.user!.id, targetCalendarYear, parsed.rows);
+    // An override keeps the upload's Ticket #.
+    const keptTicket = existingRows.find((r) => r.ticketNumber)?.ticketNumber ?? undefined;
+    await createBatchRows(batch.id, batch.departmentId, batch.fiscalYear, batch.sbu, req.user!.id, targetCalendarYear, parsed.rows, keptTicket);
 
     res.json(await loadBatchDetail(batch.id));
   })

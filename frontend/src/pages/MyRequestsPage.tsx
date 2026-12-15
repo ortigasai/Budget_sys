@@ -75,7 +75,8 @@ type TopLevelRow =
   | SbuUploadRow;
 
 const SBU_TYPE_BY_CATEGORY = new Map<string, (typeof SBU_BATCH_TYPES)[number]>(SBU_BATCH_TYPES.map((t) => [t.category, t]));
-const byTicket = (a: BudgetRequest, b: BudgetRequest) => (a.ticketNumber ?? "").localeCompare(b.ticketNumber ?? "", undefined, { numeric: true });
+// An upload's lines share one Ticket #, so they're listed by Budget Code.
+const byBudgetCode = (a: BudgetRequest, b: BudgetRequest) => (a.budgetCode ?? "").localeCompare(b.budgetCode ?? "", undefined, { numeric: true });
 
 // "BS-27-805 – BS-27-808" for an upload's lines (first and last, numerically).
 function valueRange(values: (string | null | undefined)[]) {
@@ -214,7 +215,7 @@ export function MyRequestsPage() {
         groups.set(r.bulkUploadBatch.id, { kind: "sbu-upload", id: r.bulkUploadBatch.id, createdAt: r.createdAt, rows: [r], tab: type.tab, label: type.label, sourceFileRef: r.bulkUploadBatch.sourceFileRef });
       }
     }
-    for (const g of groups.values()) g.rows.sort(byTicket);
+    for (const g of groups.values()) g.rows.sort(byBudgetCode);
     return { plainBudgetRequests: plain, sbuUploadRows: [...groups.values()] };
   }, [displayedBudgetRequests]);
 

@@ -1041,7 +1041,10 @@ adminRouter.post(
         const sbu = cell.requestCategory === RequestCategory.GAE || isNpc ? null : cell.sbu ?? null;
         const npcSbu = isNpc ? cell.npcSbu! : null;
         const isAdjustment = isNpc && !!cell.isAdjustment;
-        if (!isAdjustment && cell.amount < 0) throw new HttpError(400, "Board-Approved amounts can't be negative - only Additions/Reductions can.");
+        // Other income may be negative (a net other loss); other lines can't, except NPC Additions/Reductions.
+        if (!isAdjustment && cell.requestCategory !== RequestCategory.OTHER_INCOME && cell.amount < 0) {
+          throw new HttpError(400, "Board-Approved amounts can't be negative - only Other income and Additions/Reductions can.");
+        }
         const latest = await tx.boardApprovedBudget.findFirst({
           where: { fiscalYear, requestCategory: cell.requestCategory, sbu, npcSbu, isAdjustment },
           orderBy: { setAt: "desc" },
