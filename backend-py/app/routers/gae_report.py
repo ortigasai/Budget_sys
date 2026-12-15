@@ -294,9 +294,17 @@ def gae_report(
 # from the year's GAE requests that reached the Budget Officer (pending review
 # or finalized) - Budget is what was requested, Budget Cut is the Budget
 # Officer's cut on those requests, Revised Budget is Budget less the cut.
+# Actual and Forecast are the current year's (the year before the budget year),
+# from the same sources and CC-GL mapping as the Reports page's GAE Report:
+# Actual = year-to-date actuals, Forecast = actuals for closed months plus the
+# remaining forecast, i.e. the full-year estimate.
 # ---------------------------------------------------------------------------
 
 FINALIZATION_STAGES = ("BUDGET_OFFICER_REVIEW", "APPROVED")
+
+# (budget, cut, actual, forecast)
+Agg = tuple[float, float, float, float]
+ZERO: Agg = (0.0, 0.0, 0.0, 0.0)
 
 
 class CutRowOut(BaseModel):
@@ -307,6 +315,8 @@ class CutRowOut(BaseModel):
     budget: float
     cut: float
     revised: float
+    actual: float
+    forecast: float
 
 
 class UnmappedCcGlOut(BaseModel):
@@ -318,19 +328,23 @@ class UnmappedCcGlOut(BaseModel):
 
 class GaeCutReportOut(BaseModel):
     fiscalYear: int
+    # The year Actual and Forecast are for (fiscalYear - 1), and the last month
+    # with actuals in it (0 = none yet).
+    comparisonYear: int
+    asOfMonth: int
     requestCount: int
     main: list[CutRowOut]
     detailed: list[CutRowOut]
     unmapped: list[UnmappedCcGlOut]
 
 
-def _cut_row(key: str, label: str, level: int, is_total: bool, agg: tuple[float, float]) -> CutRowOut:
-    budget, cut = agg
-    return CutRowOut(key=key, label=label, level=level, isTotal=is_total, budget=budget, cut=cut, revised=budget - cut)
+def _cut_row(key: str, label: str, level: int, is_total: bool, agg: Agg) -> CutRowOut:
+    budget, cut, actual, forecast = agg
+    return CutRowOut(key=key, label=label, level=level, isTotal=is_total, budget=budget, cut=cut, revised=budget - cut, actual=actual, forecast=forecast)
 
 
-def _plus(*aggs: tuple[float, float]) -> tuple[float, float]:
-    return (sum(a[0] for a in aggs), sum(a[1] for a in aggs))
+def _plus(*aggs: Agg) -> Agg:
+    return tuple(sum(a[i] for a in aggs) for i in range(4))  # type: ignore[return-value]
 
 
 @router.get("/gae-budget-cut-report", response_model=GaeCutReportOut)
@@ -356,22 +370,36 @@ def gae_budget_cut_report(
         {"fy": fiscalYear, "stages": list(FINALIZATION_STAGES)},
     ).all()
 
-    pairs = {(m.cost_center, m.gl_account): m for m in session.exec(select(GaeCcGlMapping)).all()}
-    by_type: dict[str, tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
-    by_sub: dict[tuple[str, str], tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
-    unmapped: dict[tuple[str, str], tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
+    # The current year's Actual / Forecast per mapped CC-GL, as the Reports page computes them.
+    comparison_year = fiscalYear - 1
+    pairs, _budget, actual, remaining, _ly, _ly_budget = _load(session, comparison_year)
+    as_of = max((i + 1 for key in actual for i, v in enumerate(actual[key]) if v), default=0)
+
+    by_type: dict[str, Agg] = defaultdict(lambda: ZERO)
+    by_sub: dict[tuple[str, str], Agg] = defaultdict(lambda: ZERO)
+    unmapped: dict[tuple[str, str], Agg] = defaultdict(lambda: ZERO)
+
+    def add_mapped(m: GaeCcGlMapping, value: Agg) -> None:
+        t, sub = _norm(m.type), _norm(m.sub_type)
+        by_type[t] = _plus(by_type[t], value)
+        by_sub[(t, sub)] = _plus(by_sub[(t, sub)], value)
+
+    for key, m in pairs.items():
+        act = sum(actual[key]) if key in actual else 0.0
+        fc = sum(actual[key][i] if (i + 1) <= as_of else remaining[key][i] for i in range(12)) if (key in actual or key in remaining) else 0.0
+        if act or fc:
+            add_mapped(m, (0.0, 0.0, act, fc))
+
     for cc, gl, proposed, cut in rows:
-        value = (float(proposed or 0), float(cut or 0))
+        value: Agg = (float(proposed or 0), float(cut or 0), 0.0, 0.0)
         key = (str(cc or ""), str(gl or ""))
         m = pairs.get(key)
         if m is None:
             unmapped[key] = _plus(unmapped[key], value)
             continue
-        t, sub = _norm(m.type), _norm(m.sub_type)
-        by_type[t] = _plus(by_type[t], value)
-        by_sub[(t, sub)] = _plus(by_sub[(t, sub)], value)
+        add_mapped(m, value)
 
-    zero = (0.0, 0.0)
+    zero = ZERO
     main: list[CutRowOut] = []
     manpower = [by_type.get(norm, zero) for _, norm in MAIN_MANPOWER]
     for (label, norm), agg in zip(MAIN_MANPOWER, manpower):
@@ -395,7 +423,7 @@ def gae_budget_cut_report(
     grand = _plus(total_manpower, total_non_manpower, unmapped_total)
     main.append(_cut_row("total", "TOTAL", 0, True, grand))
     pb = by_type.get("pb", zero)
-    main.append(_cut_row("total-without-pb", "TOTAL w/o PB", 0, True, (grand[0] - pb[0], grand[1] - pb[1])))
+    main.append(_cut_row("total-without-pb", "TOTAL w/o PB", 0, True, tuple(grand[i] - pb[i] for i in range(4))))  # type: ignore[arg-type]
 
     detailed: list[CutRowOut] = []
     for section_label, type_norm, subs in DETAIL_SECTIONS:
@@ -413,8 +441,10 @@ def gae_budget_cut_report(
 
     return GaeCutReportOut(
         fiscalYear=fiscalYear,
+        comparisonYear=comparison_year,
+        asOfMonth=as_of,
         requestCount=len(rows),
         main=main,
         detailed=detailed,
-        unmapped=[UnmappedCcGlOut(costCenter=cc, glAccount=gl, budget=b, cut=c) for (cc, gl), (b, c) in sorted(unmapped.items())],
+        unmapped=[UnmappedCcGlOut(costCenter=cc, glAccount=gl, budget=a[0], cut=a[1]) for (cc, gl), a in sorted(unmapped.items())],
     )
