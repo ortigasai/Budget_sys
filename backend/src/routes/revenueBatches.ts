@@ -16,6 +16,7 @@ import { fetchCcGlOptions } from "../lib/pyBackendClient";
 import { nextTicketNumber } from "../lib/budgetCode";
 import { getFiscalCycle } from "../lib/fiscalCycle";
 import { assertCycleOpen, cancelRevenueBatch, revenueBatchDecision, submitRevenueBatch } from "../services/workflowService";
+import { REVIEW_HISTORY_LIMIT } from "../lib/reviewHistory";
 
 // Spec item 16 - Revenue's own per-CC-GL template upload. A separate router
 // (not nested under budgetRequestsRouter) since the whole shape is different
@@ -112,11 +113,13 @@ async function createBatchRows(
   companyId: string,
   companyName: string,
   createdById: string,
-  parsedRows: { costCenter: string; glAccount: string; monthlyAmounts: number[]; total: number }[]
+  parsedRows: { costCenter: string; glAccount: string; monthlyAmounts: number[]; total: number }[],
+  existingTicket?: string
 ) {
   const { targetCalendarYear } = await getFiscalCycle();
+  // One Ticket # for the whole upload - every CC-GL line shares it.
+  const ticketNumber = existingTicket ?? (await nextTicketNumber(targetCalendarYear));
   for (const row of parsedRows) {
-    const ticketNumber = await nextTicketNumber(targetCalendarYear);
     const lineItem = await prisma.expenseLineItem.create({
       data: {
         name: `Revenue - CC ${row.costCenter} / GL ${row.glAccount}`,
@@ -221,7 +224,9 @@ revenueBatchesRouter.post(
         data: { sourceFileRef: fileName, rowCount: parsed.rows.length, boardApprovedAmountAtUpload: board.amount },
       }),
     ]);
-    await createBatchRows(batch.id, batch.departmentId, batch.fiscalYear, batch.sbu, batch.companyId, company.name, req.user!.id, parsed.rows);
+    // Overriding the file keeps the upload's Ticket #.
+    const keptTicket = existingRows.find((r) => r.ticketNumber)?.ticketNumber ?? undefined;
+    await createBatchRows(batch.id, batch.departmentId, batch.fiscalYear, batch.sbu, batch.companyId, company.name, req.user!.id, parsed.rows, keptTicket);
 
     res.json(await loadBatchDetail(batch.id));
   })
@@ -364,7 +369,7 @@ revenueBatchesRouter.get(
     const mine = withDecisions
       .filter((b): b is NonNullable<typeof b> => b !== null)
       .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, 20);
+      .slice(0, REVIEW_HISTORY_LIMIT);
     res.json(mine);
   })
 );

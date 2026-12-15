@@ -2,7 +2,7 @@ import { useFinalizationViewScope } from "../lib/finalizationScope";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, downloadFile, downloadErrorMessage, type BudgetRequest, type Department } from "../api/client";
+import { api, downloadFile, downloadErrorMessage, type BudgetRequest, type Department, type InboxNotifications } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { SBU_TYPES } from "./SbuTypeSwitch";
 import { RoleSwitcher } from "./RoleSwitcher";
@@ -599,7 +599,17 @@ export function Layout() {
     ...inboxCountQuery,
     enabled: !!currentUser && isBudgetOfficer,
   });
-  const pendingCount = budgetInboxCount + headcountInboxCount + forecastInboxCount + office365InboxCount + mobilePhoneBudgetInboxCount + revenueInboxCount + newExpenseInboxCount;
+  // New "your request was approved" notifications (same query as the Inbox's
+  // Notifications area, which marks them seen when opened).
+  const { data: unreadNotifications = 0 } = useQuery({
+    queryKey: ["notifications"],
+    queryFn: async () => (await api.get<InboxNotifications>("/notifications")).data,
+    select: (data) => data.unreadCount,
+    enabled: !!currentUser,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const pendingCount = budgetInboxCount +headcountInboxCount + forecastInboxCount + office365InboxCount + mobilePhoneBudgetInboxCount + revenueInboxCount + newExpenseInboxCount;
 
   // Budget Officer Review requests (GAE/DOE/Commission/Cost of Sales/D&A/
   // Interest Expense/NPC) are deliberately excluded from the generic Inbox
@@ -782,7 +792,14 @@ export function Layout() {
                     <NavItem to="/inbox" icon="inbox">
                       <span className="flex flex-1 items-center justify-between">
                         Inbox
-                        {pendingCount > 0 && <span className="rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">{pendingCount}</span>}
+                        <span className="flex items-center gap-1">
+                          {unreadNotifications > 0 && (
+                            <span title={`${unreadNotifications} new notification(s)`} className="rounded-full bg-sky-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                              🔔 {unreadNotifications}
+                            </span>
+                          )}
+                          {pendingCount > 0 && <span title={`${pendingCount} waiting on your review`} className="rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">{pendingCount}</span>}
+                        </span>
                       </span>
                     </NavItem>
                   )}

@@ -11,6 +11,7 @@ import { SectionLabel } from "../../components/TabBar";
 import { useFiscalYear } from "../../lib/fiscalCycle";
 import { startUpload, useUploadTaskBySlot } from "../../lib/uploadManager";
 import { UploadedDraftsPanel, type UploadedDraft } from "../../components/UploadedDraftsPanel";
+import { PossibleDuplicatesWarning, type DuplicateMatch } from "../../components/PossibleDuplicatesWarning";
 
 // Spec item 12: NPC is not the same form as GAE/DOE — its own required
 // fields (SBU, Location, Project Title/Start/End, Amount, Cost Center), no
@@ -28,6 +29,16 @@ export function NpcRequestTab({ subtitle }: { subtitle: string }) {
   const myNpcSbus = npcGroupSbus(authUser, authHasRole("BUDGET_OFFICER"));
   const [npcLocation, setNpcLocation] = useState<NpcLocation | "">("");
   const [projectTitle, setProjectTitle] = useState("");
+  // "Possible duplicate" warning - checked when the title box loses focus:
+  // requests the department already has with the same project title + SBU
+  // this fiscal year.
+  const [checkedTitle, setCheckedTitle] = useState("");
+  const { data: possibleDuplicates = [] } = useQuery({
+    queryKey: ["duplicate-check", "NPC", FISCAL_YEAR, npcSbu, checkedTitle.toLowerCase()],
+    queryFn: async () =>
+      (await api.get<DuplicateMatch[]>("/budget-requests/duplicate-check", { params: { category: "NPC", fiscalYear: FISCAL_YEAR, npcSbu, projectTitle: checkedTitle } })).data,
+    enabled: !!npcSbu && !!checkedTitle,
+  });
   const [projectStartDate, setProjectStartDate] = useState("");
   const [projectEndDate, setProjectEndDate] = useState("");
   const [costCenter, setCostCenter] = useState("");
@@ -266,7 +277,20 @@ export function NpcRequestTab({ subtitle }: { subtitle: string }) {
             <label className="block text-sm font-medium text-slate-600">
               Project Title <span className="text-red-500">*</span>
             </label>
-            <input className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 text-sm" value={projectTitle} onChange={(e) => setProjectTitle(e.target.value)} />
+            <input
+              className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+              value={projectTitle}
+              onChange={(e) => setProjectTitle(e.target.value)}
+              onBlur={() => setCheckedTitle(projectTitle.trim())}
+            />
+            {npcSbu && checkedTitle && checkedTitle.toLowerCase() === projectTitle.trim().toLowerCase() && possibleDuplicates.length > 0 && (
+              <div className="mt-2">
+                <PossibleDuplicatesWarning
+                  matches={possibleDuplicates}
+                  intro={`Your department already has ${possibleDuplicates.length === 1 ? "a request" : `${possibleDuplicates.length} requests`} titled "${checkedTitle}" for this SBU in FY ${FISCAL_YEAR}. You can still continue if this is a separate project:`}
+                />
+              </div>
+            )}
           </div>
           <div>
             <label className="block text-sm font-medium text-slate-600">

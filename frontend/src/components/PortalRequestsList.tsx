@@ -1,10 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api, type Department, type ExpenseLineItem } from "../api/client";
-import { StatusBadge } from "./StatusBadge";
+import { STAGE_LABELS, StatusBadge } from "./StatusBadge";
+import { DataTable, type DataColumn } from "./DataTable";
+import { REQUEST_CATEGORY_LABELS } from "../pages/MyRequestsPage";
 
 export interface PoolConsumingRequest {
   id: string;
+  ticketNumber: string | null;
+  budgetCode: string | null;
+  requestCategory: string;
   proposedAmount: number;
   budgetCutAmount: number;
   currentStage: string;
@@ -15,16 +20,50 @@ export interface PoolConsumingRequest {
   createdBy: { name: string; email: string };
 }
 
-function peso(n: number) {
-  return `${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
+const net = (r: PoolConsumingRequest) => Math.max(0, r.proposedAmount - r.budgetCutAmount);
 
-// The drill-down behind the "Portal Requests" stat tile — the individual
-// requests that make up that department's totalPortalRequests figure (see
-// budgetCalcService.ts's POOL_CONSUMING_STAGES). Shared between the Home
-// dashboard (inline, under each department's Cap & Pool card) and the
-// standalone /dashboard/:departmentId/requests page.
-export function PortalRequestsList({ departmentId, fiscalYear }: { departmentId: string; fiscalYear: number }) {
+// Same columns and look as My Requests, plus who asked for it - this list is
+// everyone's requests against the department's pool, not just the viewer's.
+const COLUMNS: DataColumn<PoolConsumingRequest>[] = [
+  { key: "type", label: "Type", value: (r) => REQUEST_CATEGORY_LABELS[r.requestCategory] ?? r.requestCategory, className: "text-xs font-medium text-slate-500" },
+  { key: "category", label: "Expense Category", value: (r) => r.expenseLineItem?.category ?? null, className: "text-xs text-slate-600" },
+  {
+    key: "item",
+    label: "Expense Line Item",
+    value: (r) => r.expenseLineItem?.name ?? null,
+    render: (r) => (
+      <Link to={`/requests/${r.id}`} className="font-medium text-emerald-800 hover:underline">
+        {r.expenseLineItem?.name ?? "—"}
+      </Link>
+    ),
+  },
+  { key: "requestingDept", label: "Originating Department", value: (r) => r.department.name, className: "text-xs text-slate-600" },
+  { key: "requestor", label: "Requested By", value: (r) => r.createdBy.name, className: "text-xs text-slate-600" },
+  { key: "ticket", label: "Ticket #", value: (r) => r.ticketNumber, className: "whitespace-nowrap text-slate-500" },
+  { key: "budgetCode", label: "Budget Code", value: (r) => r.budgetCode ?? r.expenseLineItem?.budgetCode ?? null, className: "whitespace-nowrap text-slate-500" },
+  { key: "proposed", label: "Proposed Amount", numeric: true, value: (r) => r.proposedAmount, className: "font-medium text-slate-700" },
+  { key: "cut", label: "Budget Cut", numeric: true, value: (r) => (r.budgetCutAmount > 0 ? r.budgetCutAmount : null), className: "text-slate-500" },
+  { key: "approved", label: "Approved Amount", numeric: true, value: net, className: "font-medium text-emerald-800" },
+  { key: "stage", label: "Stage", value: (r) => STAGE_LABELS[r.currentStage] ?? r.currentStage, render: (r) => <StatusBadge stage={r.currentStage} /> },
+  {
+    key: "justification",
+    label: "Justification",
+    value: (r) => r.businessJustification || null,
+    render: (r) => (
+      <div className="max-w-xs truncate text-xs text-slate-500" title={r.businessJustification}>
+        {r.businessJustification || "—"}
+      </div>
+    ),
+  },
+];
+
+// The drill-down behind the "Portal Approved and Pending Requests" stat tile
+// — the individual requests that make up that department's
+// totalPortalRequests figure (see budgetCalcService.ts's
+// POOL_CONSUMING_STAGES). Shared between the Home dashboard (inline, under
+// each department's Cap & Pool card) and the standalone
+// /dashboard/:departmentId/requests page.
+export function PortalRequestsList({ departmentId, fiscalYear, departmentName }: { departmentId: string; fiscalYear: number; departmentName?: string }) {
   const { data: requests = [], isLoading } = useQuery({
     queryKey: ["dashboard", departmentId, fiscalYear, "requests"],
     queryFn: async () => (await api.get<PoolConsumingRequest[]>(`/dashboard/${departmentId}/requests?fiscalYear=${fiscalYear}`)).data,
@@ -37,74 +76,15 @@ export function PortalRequestsList({ departmentId, fiscalYear }: { departmentId:
     return <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-500">No requests are currently consuming this department's pool.</div>;
   }
 
-  return <PortalRequestsTable requests={requests} />;
-}
-
-// The table itself, also used by the Budget Officer's all-departments
-// drill-down (TotalPortalRequestsPage).
-export function PortalRequestsTable({ requests, itemHeader = "Expense Line Item" }: { requests: PoolConsumingRequest[]; itemHeader?: string }) {
-  const total = requests.reduce((sum, r) => sum + Math.max(0, r.proposedAmount - r.budgetCutAmount), 0);
-
+  const name = departmentName ?? "Department";
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-      {/* Fixed column widths, so stacked tables (one per department on the
-          all-departments drill-down) line up with each other. Long values
-          wrap; the justification is cut to one line (full text on hover). */}
-      <table className="w-full min-w-[1200px] table-fixed text-sm">
-        <colgroup>
-          <col className="w-[18%]" />
-          <col className="w-[18%]" />
-          <col className="w-[14%]" />
-          <col className="w-[20%]" />
-          <col className="w-[9%]" />
-          <col />
-          <col className="w-[5%]" />
-        </colgroup>
-        <thead className="bg-emerald-50 text-left text-xs tracking-wide text-emerald-800">
-          <tr>
-            <th className="px-3 py-2">{itemHeader}</th>
-            <th className="px-3 py-2">Originating Department</th>
-            <th className="px-3 py-2">Requested By</th>
-            <th className="px-3 py-2">Stage</th>
-            <th className="px-3 py-2 text-right">Amount</th>
-            <th className="px-3 py-2">Justification</th>
-            <th className="px-3 py-2" />
-          </tr>
-        </thead>
-        <tbody>
-          {requests.map((r) => {
-            const net = Math.max(0, r.proposedAmount - r.budgetCutAmount);
-            return (
-              <tr key={r.id} className="border-t border-slate-100 align-top">
-                <td className="break-words px-3 py-2">{r.expenseLineItem.name}</td>
-                <td className="break-words px-3 py-2">{r.department.name}</td>
-                <td className="break-words px-3 py-2">{r.createdBy.name}</td>
-                <td className="whitespace-nowrap px-3 py-2">
-                  <StatusBadge stage={r.currentStage} />
-                </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right font-medium">{peso(net)}</td>
-                <td className="truncate px-3 py-2 text-slate-500" title={r.businessJustification}>
-                  {r.businessJustification}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2 text-right">
-                  <Link to={`/requests/${r.id}`} className="text-xs font-medium text-emerald-700 hover:underline">
-                    View
-                  </Link>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-        <tfoot>
-          <tr className="border-t border-slate-200 bg-slate-50 font-semibold">
-            <td className="px-3 py-2" colSpan={4}>
-              Total
-            </td>
-            <td className="whitespace-nowrap px-3 py-2 text-right">{peso(total)}</td>
-            <td className="px-3 py-2" colSpan={2} />
-          </tr>
-        </tfoot>
-      </table>
-    </div>
+    <DataTable
+      rows={requests}
+      columns={COLUMNS}
+      rowKey={(r) => r.id}
+      totals={["proposed", "cut", "approved"]}
+      exportName={`${name} - ${fiscalYear} Portal Approved and Pending Requests`}
+      exportTitle={`${name} — ${fiscalYear} Portal Approved and Pending Requests (pool-consuming, net of budget cuts)`}
+    />
   );
 }

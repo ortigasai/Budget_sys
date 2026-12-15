@@ -11,6 +11,7 @@ import { hasRole, requireAuth, requireRole, requireRoleOrAccess } from "../middl
 import { assertFullFinalizationAccess, assertNpcSbu, finalizationViewScope, inFinalizationScope } from "../lib/groupScope";
 import { HttpError } from "../httpError";
 import { getFiscalCycle } from "../lib/fiscalCycle";
+import { findPossibleDuplicates } from "../lib/duplicateRequests";
 import { getFinalizedBudgetLineDetails, getFinalizedBudgetReport } from "../services/finalizedBudgetReportService";
 import { buildSapUploadTemplate, SapTemplateError } from "../services/sapUploadTemplate";
 import { computeDepartmentalCap, POOL_CONSUMING_STAGES } from "../services/budgetCalcService";
@@ -31,6 +32,7 @@ import {
   userCanCancel,
 } from "../services/workflowService";
 import { ACTIVE_STAGES, chainFor, nextStageAfter, previousStageBefore } from "../services/approvalChain";
+import { REVIEW_HISTORY_LIMIT } from "../lib/reviewHistory";
 
 export const budgetRequestsRouter = Router();
 
@@ -45,7 +47,9 @@ const upload = multer({
 
 const DETAIL_INCLUDE = {
   department: true,
-  expenseLineItem: { include: { ownerDepartment: true } },
+  // company: set for line items that have one GL-CC per company (e.g.
+  // Laptop for OCC / OCLP / OLC) - the request details show which one.
+  expenseLineItem: { include: { ownerDepartment: true, company: true } },
   attachments: true,
   reviewDecisions: { include: { decidedBy: true }, orderBy: { timestamp: "asc" as const } },
   createdBy: true,
@@ -382,7 +386,7 @@ budgetRequestsRouter.get(
         return { ...r, myDecision: mine[mine.length - 1] };
       })
       .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, 20);
+      .slice(0, REVIEW_HISTORY_LIMIT);
     res.json(withMyDecision);
   })
 );
@@ -675,6 +679,29 @@ budgetRequestsRouter.get(
 // Against it: other requests already fully approved, other requests still
 // pending approval, and this request - all net of budget cuts, and never
 // counting this request among the "other" figures.
+// The New Request form's "possible duplicate" warning: existing requests from
+// the user's department for the same GAE line item (or NPC project title +
+// SBU) this fiscal year. Must stay above the catch-all GET "/:id".
+budgetRequestsRouter.get(
+  "/duplicate-check",
+  asyncHandler(async (req, res) => {
+    const departmentId = req.user!.departmentId;
+    if (!departmentId) return res.json([]);
+    const { targetCalendarYear } = await getFiscalCycle();
+    const category = req.query.category === "NPC" ? RequestCategory.NPC : RequestCategory.GAE;
+    res.json(
+      await findPossibleDuplicates({
+        departmentId,
+        fiscalYear: Number(req.query.fiscalYear ?? targetCalendarYear),
+        requestCategory: category,
+        expenseLineItemId: typeof req.query.expenseLineItemId === "string" ? req.query.expenseLineItemId : null,
+        npcSbu: typeof req.query.npcSbu === "string" ? req.query.npcSbu : null,
+        projectTitle: typeof req.query.projectTitle === "string" ? req.query.projectTitle : null,
+      })
+    );
+  })
+);
+
 budgetRequestsRouter.get(
   "/:id/budget-summary",
   asyncHandler(async (req, res) => {
@@ -784,6 +811,10 @@ budgetRequestsRouter.get(
       nextPendingReviewers: nextStageAfter(request, request.currentStage)
         ? await resolveBudgetRequestPendingReviewers(request, nextStageAfter(request, request.currentStage)!)
         : [],
+      // Shown as a warning on the details page (requestor and reviewers);
+      // a cancelled/rejected request isn't checked.
+      possibleDuplicates:
+        request.currentStage === RequestStage.CANCELLED || request.currentStage === RequestStage.REJECTED ? [] : await findPossibleDuplicates(request, [request.id]),
     });
   })
 );

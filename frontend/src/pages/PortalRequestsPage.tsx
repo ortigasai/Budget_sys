@@ -30,7 +30,7 @@ export function PortalRequestsPage() {
           </>
         }
       />
-      {departmentId && <PortalRequestsList departmentId={departmentId} fiscalYear={fiscalYear} />}
+      {departmentId && <PortalRequestsList departmentId={departmentId} fiscalYear={fiscalYear} departmentName={department?.name} />}
     </div>
   );
 }

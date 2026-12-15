@@ -15,12 +15,17 @@ import { additionalHeadcountRouter } from "./routes/additionalHeadcount";
 import { manpowerRouter } from "./routes/manpower";
 import { approvedBudgetRouter } from "./routes/approvedBudget";
 import { newExpenseRequestsRouter } from "./routes/newExpenseRequests";
+import { exportTableRouter } from "./routes/exportTable";
+import { notificationsRouter } from "./routes/notifications";
 
 export function createApp() {
   const app = express();
 
   app.use(cors());
-  app.use(express.json({ limit: "2mb" }));
+  // Table exports post every row the page shows, so they get a larger limit.
+  const jsonDefault = express.json({ limit: "2mb" });
+  const jsonExport = express.json({ limit: "25mb" });
+  app.use((req, res, next) => (req.path.startsWith("/api/export/") ? jsonExport : jsonDefault)(req, res, next));
   app.use(resolveUser);
 
   app.use(
@@ -49,6 +54,8 @@ export function createApp() {
   app.use("/api/manpower", manpowerRouter);
   app.use("/api/approved-budget", approvedBudgetRouter);
   app.use("/api/new-expense-requests", newExpenseRequestsRouter);
+  app.use("/api/export", exportTableRouter);
+  app.use("/api/notifications", notificationsRouter);
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {

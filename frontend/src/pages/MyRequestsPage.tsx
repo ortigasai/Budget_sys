@@ -5,14 +5,14 @@ import { useColumnFilters } from "../lib/useColumnFilters";
 import { useTableSort } from "../lib/useTableSort";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, downloadFile, requestLineDisplay, type AdditionalHeadcountRequest, type BudgetRequest, type MobilePhoneBudgetRequest, type NewExpenseRequest, type Office365AccountRequest, type RevenueBatchSummary } from "../api/client";
+import { api, downloadFile, exportTableToExcel, NPC_SBU_OPTIONS, requestLineDisplay, type AdditionalHeadcountRequest, type BudgetRequest, type MobilePhoneBudgetRequest, type NewExpenseRequest, type Office365AccountRequest, type RevenueBatchSummary } from "../api/client";
 import { STAGE_LABELS, StatusBadge } from "../components/StatusBadge";
 import { PageHeader } from "../components/PageHeader";
 import { ApproverPicker } from "../components/ApproverPicker";
 import { SBU_BATCH_TYPES } from "../components/SbuTypeSwitch";
 import { STAGE_LABELS as REVENUE_STAGE_LABELS } from "./newRequest/RevenueRequestTab";
 
-const REQUEST_CATEGORY_LABELS: Record<string, string> = {
+export const REQUEST_CATEGORY_LABELS: Record<string, string> = {
   GAE: "GAE",
   DOE: "DOE",
   NPC: "NPC",
@@ -164,6 +164,114 @@ function manpowerItemLabel(d: AdditionalHeadcountRequest) {
   const base = `${d.code ?? "Draft"} — ${d.position} (Rank ${d.rank})`;
   return d.requestType === "REPLACEMENT" && d.resignedEmployeeName ? `${base} · replaces ${d.resignedEmployeeName}` : base;
 }
+// My Requests is split into one section per kind of request - GAE, NPC, SBU
+// Budget (DOE/Revenue/Commission/Cost of Sales/D&A/Interest uploads) and
+// Manpower - each with its own summary tiles, filters, sort, totals and
+// Excel export, instead of one table mixing them all.
+type SectionKey = "GAE" | "NPC" | "SBU" | "MANPOWER";
+interface SectionDef {
+  key: SectionKey;
+  title: string;
+  // The first column's heading - what "type" shows for this section.
+  firstColumn: string;
+  unit: string;
+  hasAmounts: boolean;
+}
+const SECTIONS: SectionDef[] = [
+  { key: "GAE", title: "GAE — General & Administrative Expenses", firstColumn: "Expense Category", unit: "request", hasAmounts: true },
+  { key: "NPC", title: "NPC — Non-Project Capex", firstColumn: "SBU", unit: "request", hasAmounts: true },
+  { key: "SBU", title: "SBU Budget", firstColumn: "Type", unit: "line", hasAmounts: true },
+  { key: "MANPOWER", title: "Manpower Requests", firstColumn: "Type", unit: "request", hasAmounts: false },
+];
+
+function sectionOf(row: TopLevelRow): SectionKey {
+  if (row.kind === "headcount") return "MANPOWER";
+  if (row.kind === "revenue" || row.kind === "sbu-upload") return "SBU";
+  const c = row.data.requestCategory;
+  return c === "GAE" ? "GAE" : c === "NPC" ? "NPC" : "SBU";
+}
+
+const NPC_SBU_LABEL = new Map<string, string>(NPC_SBU_OPTIONS.map((o) => [o.value, o.label]));
+
+// Summary tiles group stages like this.
+type StageGroup = "draft" | "review" | "returned" | "approved" | "closed";
+function stageGroup(stage: string): StageGroup {
+  if (stage === "DRAFT") return "draft";
+  if (stage === "RETURNED_TO_REQUESTOR") return "returned";
+  if (stage === "APPROVED" || stage === "UPLOADED_TO_SAP") return "approved";
+  if (stage === "CANCELLED" || stage === "REJECTED") return "closed";
+  return "review";
+}
+const TILES: { key: StageGroup | "open"; label: string; className: string }[] = [
+  { key: "open", label: "Total (excl. cancelled)", className: "border-slate-200 bg-slate-50 text-slate-800" },
+  { key: "draft", label: "Drafts", className: "border-slate-200 bg-white text-slate-700" },
+  { key: "review", label: "In Review", className: "border-sky-200 bg-sky-50 text-sky-800" },
+  { key: "returned", label: "Returned to Me", className: "border-amber-200 bg-amber-50 text-amber-800" },
+  { key: "approved", label: "Approved", className: "border-emerald-200 bg-emerald-50 text-emerald-800" },
+  { key: "closed", label: "Cancelled / Rejected", className: "border-red-200 bg-red-50 text-red-700" },
+];
+
+// Each underlying request of a row, with its stage and net amount (an SBU
+// upload's lines are counted one by one - they can be at different stages).
+function rowItems(row: TopLevelRow): { stage: string; amount: number }[] {
+  if (row.kind === "budget") return [{ stage: row.data.currentStage, amount: row.data.proposedAmount - row.data.budgetCutAmount }];
+  if (row.kind === "sbu-upload") return row.rows.map((r) => ({ stage: r.currentStage, amount: r.proposedAmount - r.budgetCutAmount }));
+  if (row.kind === "revenue") return [{ stage: row.data.currentStage, amount: row.data.totalAmount }];
+  return [{ stage: row.data.currentStage, amount: 0 }];
+}
+const inTile = (stage: string, tile: StageGroup | "open") => (tile === "open" ? stageGroup(stage) !== "closed" : stageGroup(stage) === tile);
+
+// What each column shows, per row kind - shared by sorting, the per-column
+// filters, totals and the Excel export.
+function getRowValue(row: TopLevelRow, key: string): string | number | null {
+  if (row.kind === "headcount") {
+    const d = row.data;
+    return { type: manpowerTypeLabel(d), item: manpowerItemLabel(d), stage: STAGE_LABELS[d.currentStage] ?? d.currentStage }[key] ?? null;
+  }
+  if (row.kind === "revenue") {
+    const d = row.data;
+    return { type: "Revenue", item: `${d.sbu} — ${d.company?.name ?? "—"}`, proposed: d.totalAmount, stage: REVENUE_STAGE_LABELS[d.currentStage] ?? d.currentStage }[key] ?? null;
+  }
+  if (row.kind === "sbu-upload") {
+    const totals = uploadTotals(row.rows);
+    return (
+      {
+        type: row.label,
+        item: sbuUploadLabel(row),
+        ticket: valueRange(row.rows.map((r) => r.ticketNumber)),
+        budgetCode: valueRange(row.rows.map((r) => requestLineDisplay(r).budgetCode)),
+        proposed: totals.proposed,
+        cut: totals.cut,
+        approved: totals.approved,
+        stage: stageCounts(row.rows).map(([s]) => STAGE_LABELS[s] ?? s).join(", "),
+      }[key] ?? null
+    );
+  }
+  const d = row.data;
+  switch (key) {
+    case "type":
+      // GAE: the line item's Expense Category; NPC: its SBU.
+      if (d.requestCategory === "GAE") return requestLineDisplay(d).category;
+      if (d.requestCategory === "NPC") return (d.npcSbu && NPC_SBU_LABEL.get(d.npcSbu)) || "NPC";
+      return REQUEST_CATEGORY_LABELS[d.requestCategory] ?? d.requestCategory;
+    case "item":
+      return requestLineDisplay(d).name;
+    case "ticket":
+      return d.ticketNumber ?? null;
+    case "budgetCode":
+      return requestLineDisplay(d).budgetCode ?? null;
+    case "proposed":
+      return d.proposedAmount;
+    case "cut":
+      return d.budgetCutAmount;
+    case "approved":
+      return d.proposedAmount - d.budgetCutAmount;
+    case "stage":
+      return STAGE_LABELS[d.currentStage] ?? d.currentStage;
+    default:
+      return null;
+  }
+}
 
 export function MyRequestsPage() {
   const { data: budgetRequests = [], isLoading: budgetLoading } = useQuery({
@@ -237,94 +345,50 @@ export function MyRequestsPage() {
     return combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }, [plainBudgetRequests, headcountRequests, office365Requests, mobilePhoneRequests, revenueBatches, sbuUploadRows]);
 
+  const sections = useMemo(
+    () => SECTIONS.map((s) => ({ def: s, rows: rows.filter((r) => sectionOf(r) === s.key) })).filter((s) => s.rows.length > 0),
+    [rows]
+  );
+
   const totalCount = plainBudgetRequests.length + headcountRequests.length + office365Requests.length + mobilePhoneRequests.length + revenueBatches.length + sbuUploadRows.length;
 
-  // What each column shows, per row kind - shared by sorting and the per-column filters.
-  const getValue = useCallback((row: TopLevelRow, key: string): string | number | null => {
-    if (row.kind === "headcount") {
-      const d = row.data;
-      return { type: manpowerTypeLabel(d), item: manpowerItemLabel(d), stage: STAGE_LABELS[d.currentStage] ?? d.currentStage }[key] ?? null;
-    }
-    if (row.kind === "revenue") {
-      const d = row.data;
-      return { type: "Revenue", item: `${d.sbu} — ${d.company?.name ?? "—"}`, proposed: d.totalAmount, stage: REVENUE_STAGE_LABELS[d.currentStage] ?? d.currentStage }[key] ?? null;
-    }
-    if (row.kind === "sbu-upload") {
-      const totals = uploadTotals(row.rows);
-      return (
-        {
-          type: row.label,
-          item: sbuUploadLabel(row),
-          ticket: valueRange(row.rows.map((r) => r.ticketNumber)),
-          budgetCode: valueRange(row.rows.map((r) => requestLineDisplay(r).budgetCode)),
-          proposed: totals.proposed,
-          cut: totals.cut,
-          approved: totals.approved,
-          stage: stageCounts(row.rows).map(([s]) => STAGE_LABELS[s] ?? s).join(", "),
-        }[key] ?? null
-      );
-    }
-    const d = row.data;
-    switch (key) {
-      case "type":
-        return REQUEST_CATEGORY_LABELS[d.requestCategory] ?? d.requestCategory;
-      case "item":
-        return requestLineDisplay(d).name;
-      case "ticket":
-        return d.ticketNumber ?? null;
-      case "budgetCode":
-        return requestLineDisplay(d).budgetCode ?? null;
-      case "proposed":
-        return d.proposedAmount;
-      case "cut":
-        return d.budgetCutAmount;
-      case "approved":
-        return d.proposedAmount - d.budgetCutAmount;
-      case "stage":
-        return STAGE_LABELS[d.currentStage] ?? d.currentStage;
-      default:
-        return null;
-    }
-  }, []);
-  const { filtered: visibleRows, filters, setFilter, clearFilters, activeCount } = useColumnFilters(rows, getValue);
-  const { sorted, sortKey, sortDir, toggle } = useTableSort(visibleRows, getValue);
-
-  // Multi-select: Submit (drafts) or Cancel several budget requests at once
-  // via /budget-requests/bulk-action - each item runs its normal checks and
-  // any failure is listed with its reason.
+  // Multi-select (across every section): Submit (drafts) or Cancel several
+  // budget requests at once via /budget-requests/bulk-action - each item
+  // runs its normal checks and any failure is listed with its reason.
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   // Picked once for the whole selection and applied to every selected draft
   // on Submit; left blank, each draft keeps the approver it already has.
   const [bulkApproverId, setBulkApproverId] = useState("");
   const [bulkResult, setBulkResult] = useState<{ action: "SUBMIT" | "CANCEL"; succeeded: number; failed: { id: string; error: string }[] } | null>(null);
-  const selectableIds = useMemo(() => sorted.flatMap(openRequestIds), [sorted]);
+  const selectableIds = useMemo(() => rows.flatMap(openRequestIds), [rows]);
   const selectedIds = selectableIds.filter((id) => selected.has(id));
   const selectedDraftCount = budgetRequests.filter((r) => selectedIds.includes(r.id) && r.currentStage === "DRAFT").length;
-  const allSelected = selectableIds.length > 0 && selectedIds.length === selectableIds.length;
-  // Ticking an upload's row selects every open line in it.
-  const toggleMany = (ids: string[]) =>
-    setSelected((cur) => {
-      const next = new Set(cur);
-      const allOn = ids.every((id) => next.has(id));
-      for (const id of ids) {
-        if (allOn) next.delete(id);
-        else next.add(id);
-      }
-      return next;
-    });
-  const isRowSelected = (row: TopLevelRow) => {
-    const ids = openRequestIds(row);
-    return ids.length > 0 && ids.every((id) => selected.has(id));
-  };
+  // Ticking an upload's row selects every open line in it; a section's
+  // header box selects/clears every open request shown in that section.
+  const setMany = useCallback(
+    (ids: string[], on: boolean) =>
+      setSelected((cur) => {
+        const next = new Set(cur);
+        for (const id of ids) {
+          if (on) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      }),
+    []
+  );
   const [expandedUploads, setExpandedUploads] = useState<Set<string>>(new Set());
-  const toggleExpanded = (id: string) =>
-    setExpandedUploads((cur) => {
-      const next = new Set(cur);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggleExpanded = useCallback(
+    (id: string) =>
+      setExpandedUploads((cur) => {
+        const next = new Set(cur);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      }),
+    []
+  );
   const bulkMutation = useMutation({
     mutationFn: async (action: "SUBMIT" | "CANCEL") => ({
       action,
@@ -352,290 +416,412 @@ export function MyRequestsPage() {
         <div className="rounded-lg border border-dashed border-slate-300 bg-white/60 p-6 text-center text-sm text-slate-400">No requests yet.</div>
       ) : (
         <>
-        <FilterStatus count={visibleRows.length} total={rows.length} activeCount={activeCount} onClear={clearFilters} />
-        {selectedIds.length > 0 && (
-          <div className="flex flex-wrap items-end gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm">
-            <span className="pb-2 font-medium text-emerald-900">{selectedIds.length} selected</span>
-            {selectedDraftCount > 0 && (
-              <div className="w-72">
-                <ApproverPicker label="Department Head / Approver" value={bulkApproverId} onChange={setBulkApproverId} optional />
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => bulkMutation.mutate("SUBMIT")}
-              disabled={bulkMutation.isPending}
-              className="mb-1 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
-            >
-              Submit for Approval
-            </button>
-            <button
-              type="button"
-              onClick={() => window.confirm(`Cancel ${selectedIds.length} request(s)? This can't be undone.`) && bulkMutation.mutate("CANCEL")}
-              disabled={bulkMutation.isPending}
-              className="mb-1 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
-            >
-              Cancel Request
-            </button>
-            <button type="button" onClick={() => setSelected(new Set())} className="pb-2 text-xs text-slate-500 hover:text-slate-700">
-              Clear selection
-            </button>
-            {bulkMutation.isPending && <span className="pb-2 text-xs text-slate-500">Working…</span>}
-            {selectedDraftCount > 0 && <span className="w-full text-xs text-slate-500">The approver picked here is applied to every selected draft on Submit. Leave it blank to keep each draft's own approver.</span>}
-          </div>
-        )}
-        {bulkResult && (
-          <div className={`rounded-lg border p-3 text-xs ${bulkResult.failed.length ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
-            <div className="flex items-start gap-2">
-              <div className="font-medium">
-                {bulkResult.action === "SUBMIT" ? "Submitted" : "Cancelled"} {bulkResult.succeeded} request(s).
-                {bulkResult.failed.length > 0 && ` ${bulkResult.failed.length} couldn't be ${bulkResult.action === "SUBMIT" ? "submitted" : "cancelled"} (still selected):`}
-              </div>
-              <button type="button" onClick={() => setBulkResult(null)} className="ml-auto text-slate-400 hover:text-slate-600" aria-label="Dismiss">
-                ×
-              </button>
-            </div>
-            {bulkResult.failed.length > 0 && (
-              <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                {bulkResult.failed.map((f) => (
-                  <li key={f.id}>
-                    {f.id && <span className="font-medium">{requestLabel(f.id)}:</span>} {f.error}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-          <table className="w-full text-sm">
-            <thead className="bg-emerald-50 text-left text-xs tracking-wide text-emerald-800">
-              <tr>
-                <th rowSpan={2} className="w-8 px-3 py-2 align-middle">
-                  <input
-                    type="checkbox"
-                    aria-label="Select all open requests"
-                    checked={allSelected}
-                    disabled={selectableIds.length === 0}
-                    onChange={() => setSelected(allSelected ? new Set() : new Set(selectableIds))}
-                  />
-                </th>
-                <SortableHeader label="Type" sortKey="type" activeKey={sortKey} dir={sortDir} onToggle={toggle} className="px-4 py-2" />
-                <SortableHeader label="Item" sortKey="item" activeKey={sortKey} dir={sortDir} onToggle={toggle} className="px-4 py-2" />
-                <SortableHeader label="Ticket #" sortKey="ticket" activeKey={sortKey} dir={sortDir} onToggle={toggle} className="px-4 py-2" />
-                <SortableHeader label="Budget Code" sortKey="budgetCode" activeKey={sortKey} dir={sortDir} onToggle={toggle} className="px-4 py-2" />
-                <SortableHeader label="Proposed Amount" sortKey="proposed" activeKey={sortKey} dir={sortDir} onToggle={toggle} align="right" className="px-4 py-2" />
-                <SortableHeader label="Budget Cut" sortKey="cut" activeKey={sortKey} dir={sortDir} onToggle={toggle} align="right" className="px-4 py-2" />
-                <SortableHeader label="Approved Amount" sortKey="approved" activeKey={sortKey} dir={sortDir} onToggle={toggle} align="right" className="px-4 py-2" />
-                <SortableHeader label="Stage" sortKey="stage" activeKey={sortKey} dir={sortDir} onToggle={toggle} className="px-4 py-2" />
-              </tr>
-              <tr className="border-t border-emerald-100 bg-white">
-                {MY_REQUEST_COLUMNS.map((c) => (
-                  <ColumnFilterCell key={c.key} columnKey={c.key} label={c.label} numeric={c.numeric} filters={filters} onChange={setFilter} />
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {sorted.map((row, i) => (
-                <Fragment key={row.id}>
-                  <tr className={`border-t border-slate-100 ${isRowSelected(row) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : ""}`}>
-                    <td className="w-8 px-3 py-2">
-                      {openRequestIds(row).length > 0 && (
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${row.kind === "budget" ? row.data.ticketNumber ?? "request" : row.kind === "sbu-upload" ? sbuUploadLabel(row) : "request"}`}
-                          checked={isRowSelected(row)}
-                          onChange={() => toggleMany(openRequestIds(row))}
-                        />
-                      )}
-                    </td>
-                    {row.kind === "budget" ? (
-                      <>
-                        <td className="px-4 py-2 text-xs font-medium text-slate-500">{REQUEST_CATEGORY_LABELS[row.data.requestCategory] ?? row.data.requestCategory}</td>
-                        <td className="px-4 py-2">
-                          <Link to={`/requests/${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
-                            {requestLineDisplay(row.data).name}
-                          </Link>
-                          {row.data.bulkUploadBatch && (
-                            <button
-                              onClick={() => downloadFile(`/budget-requests/bulk-upload/${row.data.bulkUploadBatch!.id}/source-file`, row.data.bulkUploadBatch!.sourceFileRef)}
-                              className="block text-xs text-emerald-700 hover:underline"
-                            >
-                              Download source file
-                            </button>
-                          )}
-                        </td>
-                        <td className="px-4 py-2 text-slate-500">{row.data.ticketNumber ?? "—"}</td>
-                        <td className="px-4 py-2 text-slate-500">{requestLineDisplay(row.data).budgetCode ?? "—"}</td>
-                        <td className="px-4 py-2 font-medium text-slate-700">{row.data.proposedAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
-                        {/* Notes_10: "Budget Cut" and "Approved Amount" —
-                            only the Budget Officer can set budgetCutAmount
-                            (enforced at /budget-requests/:id/budget-cut,
-                            requireRole(BUDGET_OFFICER), applied at Step5);
-                            this just surfaces what they set, net of it. */}
-                        <td className="px-4 py-2 text-slate-500">{row.data.budgetCutAmount > 0 ? `${row.data.budgetCutAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}` : "—"}</td>
-                        <td className="px-4 py-2 font-medium text-emerald-800">{(row.data.proposedAmount - row.data.budgetCutAmount).toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
-                        <td className="px-4 py-2">
-                          <StatusBadge stage={row.data.currentStage} />
-                          <PendingReviewers names={row.data.pendingReviewers} />
-                        </td>
-                      </>
-                    ) : row.kind === "headcount" ? (
-                      <>
-                        <td className="px-4 py-2 text-xs font-medium text-slate-500">{manpowerTypeLabel(row.data)}</td>
-                        <td className="px-4 py-2">
-                          <Link to={`/requests/headcount/${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
-                            {manpowerItemLabel(row.data)}
-                          </Link>
-                        </td>
-                        {/* Notes_11: Additional Manpower requests carry no
-                            dollar amount / SAP figure of their own — N/A
-                            (not "—") makes explicit these columns just don't
-                            apply here, rather than reading as missing data. */}
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2">
-                          <StatusBadge stage={row.data.currentStage} />
-                          <PendingReviewers names={row.data.pendingReviewers} />
-                        </td>
-                      </>
-                    ) : row.kind === "revenue" ? (
-                      <>
-                        <td className="px-4 py-2 text-xs font-medium text-slate-500">Revenue</td>
-                        <td className="px-4 py-2">
-                          <Link to={`/requests/new?tab=revenue&batch=${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
-                            {row.data.sbu} — {row.data.company?.name ?? "—"}
-                          </Link>
-                        </td>
-                        {/* Revenue batches carry a total tied to the
-                            Board-Approved Budget, not a per-line budget code/
-                            cut/approved-amount split - N/A for the columns
-                            that don't apply, same convention headcount uses
-                            above. */}
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 font-medium text-slate-700">{row.data.totalAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2 text-slate-400">N/A</td>
-                        <td className="px-4 py-2">{REVENUE_STAGE_LABELS[row.data.currentStage] ?? row.data.currentStage}</td>
-                      </>
-                    ) : (
-                      (() => {
-                        const totals = uploadTotals(row.rows);
-                        const stages = stageCounts(row.rows);
-                        const pending = [...new Set(row.rows.flatMap((r) => r.pendingReviewers ?? []))];
-                        return (
-                          <>
-                            <td className="px-4 py-2 text-xs font-medium text-slate-500">{row.label}</td>
-                            <td className="px-4 py-2">
-                              <Link to={`/requests/new?tab=${row.tab}&batch=${row.id}`} className="font-medium text-emerald-800 hover:underline">
-                                {sbuUploadLabel(row)}
-                              </Link>
-                              <button
-                                onClick={() => downloadFile(`/budget-requests/bulk-upload/${row.id}/source-file`, row.sourceFileRef)}
-                                className="block text-xs text-emerald-700 hover:underline"
-                              >
-                                Download source file
-                              </button>
-                              <button type="button" onClick={() => toggleExpanded(row.id)} className="block text-xs text-slate-500 hover:text-slate-700 hover:underline">
-                                {expandedUploads.has(row.id) ? "Hide lines" : `Show ${row.rows.length} line${row.rows.length === 1 ? "" : "s"}`}
-                              </button>
-                            </td>
-                            <td className="px-4 py-2 text-slate-500">{valueRange(row.rows.map((r) => r.ticketNumber)) ?? "—"}</td>
-                            <td className="px-4 py-2 text-slate-500">{valueRange(row.rows.map((r) => requestLineDisplay(r).budgetCode)) ?? "—"}</td>
-                            <td className="px-4 py-2 font-medium text-slate-700">{amount(totals.proposed)}</td>
-                            <td className="px-4 py-2 text-slate-500">{totals.cut > 0 ? amount(totals.cut) : "—"}</td>
-                            <td className="px-4 py-2 font-medium text-emerald-800">{amount(totals.approved)}</td>
-                            <td className="px-4 py-2">
-                              <div className="flex flex-wrap items-center gap-1">
-                                {stages.map(([stage, count]) => (
-                                  <span key={stage} className="inline-flex items-center gap-1">
-                                    <StatusBadge stage={stage} />
-                                    {stages.length > 1 && <span className="text-xs text-slate-500">×{count}</span>}
-                                  </span>
-                                ))}
-                              </div>
-                              <PendingReviewers names={pending} />
-                            </td>
-                          </>
-                        );
-                      })()
-                    )}
-                  </tr>
-                  {row.kind === "sbu-upload" &&
-                    expandedUploads.has(row.id) &&
-                    row.rows.map((r) => (
-                      <tr key={r.id} className="border-t border-dashed border-slate-100 bg-slate-50/40">
-                        <td />
-                        <td className="px-4 py-1.5 pl-8 text-xs text-slate-400">
-                          <span className="mr-1 text-slate-300">↳</span>Line
-                        </td>
-                        <td className="px-4 py-1.5">
-                          <Link to={`/requests/${r.id}`} className="text-slate-600 hover:underline">
-                            {requestLineDisplay(r).name}
-                          </Link>
-                        </td>
-                        <td className="px-4 py-1.5 text-slate-500">{r.ticketNumber ?? "—"}</td>
-                        <td className="px-4 py-1.5 text-slate-500">{requestLineDisplay(r).budgetCode ?? "—"}</td>
-                        <td className="px-4 py-1.5 text-slate-600">{amount(r.proposedAmount)}</td>
-                        <td className="px-4 py-1.5 text-slate-500">{r.budgetCutAmount > 0 ? amount(r.budgetCutAmount) : "—"}</td>
-                        <td className="px-4 py-1.5 text-slate-600">{amount(r.proposedAmount - r.budgetCutAmount)}</td>
-                        <td className="px-4 py-1.5">
-                          <StatusBadge stage={r.currentStage} />
-                          <PendingReviewers names={r.pendingReviewers} />
-                        </td>
-                      </tr>
-                    ))}
-                  {row.kind === "headcount" && row.office365 && (
-                    <tr className="border-t border-dashed border-slate-100 bg-slate-50/40">
-                      <td />
-                      <td className="px-4 py-1.5 pl-8 text-xs text-slate-400">
-                        <span className="mr-1 text-slate-300">↳</span>Office 365 Account
-                      </td>
-                      <td className="px-4 py-1.5">
-                        <Link to={`/requests/headcount/${row.data.id}`} className="text-slate-500 hover:underline">
-                          Follow-on of {row.data.code} — {row.data.position}
-                        </Link>
-                      </td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5">
-                        <StatusBadge stage={row.office365.stage} />
-                      </td>
-                    </tr>
-                  )}
-                  {row.kind === "headcount" && row.mobilePhone && (
-                    <tr className="border-t border-dashed border-slate-100 bg-slate-50/40">
-                      <td />
-                      <td className="px-4 py-1.5 pl-8 text-xs text-slate-400">
-                        <span className="mr-1 text-slate-300">↳</span>Mobile Phone Budget
-                      </td>
-                      <td className="px-4 py-1.5">
-                        <Link to={`/requests/headcount/${row.data.id}`} className="text-slate-500 hover:underline">
-                          Follow-on of {row.data.code} — {row.data.position}
-                        </Link>
-                      </td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5 text-slate-400">—</td>
-                      <td className="px-4 py-1.5">
-                        <StatusBadge stage={row.mobilePhone.stage} />
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
+          {sections.length > 1 && (
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="py-1 text-slate-500">Jump to:</span>
+              {sections.map((s) => (
+                <a key={s.def.key} href={`#my-requests-${s.def.key}`} className="rounded-full border border-emerald-200 bg-white px-3 py-1 font-medium text-emerald-800 hover:bg-emerald-50">
+                  {s.def.title.split(" — ")[0]} ({s.rows.length})
+                </a>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </div>
+          )}
+          {selectedIds.length > 0 && (
+            <div className="sticky top-0 z-10 flex flex-wrap items-end gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm shadow-sm">
+              <span className="pb-2 font-medium text-emerald-900">{selectedIds.length} selected</span>
+              {selectedDraftCount > 0 && (
+                <div className="w-72">
+                  <ApproverPicker label="Department Head / Approver" value={bulkApproverId} onChange={setBulkApproverId} optional />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => bulkMutation.mutate("SUBMIT")}
+                disabled={bulkMutation.isPending}
+                className="mb-1 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+              >
+                Submit for Approval
+              </button>
+              <button
+                type="button"
+                onClick={() => window.confirm(`Cancel ${selectedIds.length} request(s)? This can't be undone.`) && bulkMutation.mutate("CANCEL")}
+                disabled={bulkMutation.isPending}
+                className="mb-1 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+              >
+                Cancel Request
+              </button>
+              <button type="button" onClick={() => setSelected(new Set())} className="pb-2 text-xs text-slate-500 hover:text-slate-700">
+                Clear selection
+              </button>
+              {bulkMutation.isPending && <span className="pb-2 text-xs text-slate-500">Working…</span>}
+              {selectedDraftCount > 0 && <span className="w-full text-xs text-slate-500">The approver picked here is applied to every selected draft on Submit. Leave it blank to keep each draft's own approver.</span>}
+            </div>
+          )}
+          {bulkResult && (
+            <div className={`rounded-lg border p-3 text-xs ${bulkResult.failed.length ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+              <div className="flex items-start gap-2">
+                <div className="font-medium">
+                  {bulkResult.action === "SUBMIT" ? "Submitted" : "Cancelled"} {bulkResult.succeeded} request(s).
+                  {bulkResult.failed.length > 0 && ` ${bulkResult.failed.length} couldn't be ${bulkResult.action === "SUBMIT" ? "submitted" : "cancelled"} (still selected):`}
+                </div>
+                <button type="button" onClick={() => setBulkResult(null)} className="ml-auto text-slate-400 hover:text-slate-600" aria-label="Dismiss">
+                  ×
+                </button>
+              </div>
+              {bulkResult.failed.length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {bulkResult.failed.map((f) => (
+                    <li key={f.id}>
+                      {f.id && <span className="font-medium">{requestLabel(f.id)}:</span>} {f.error}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {sections.map((s) => (
+            <RequestsSection key={s.def.key} def={s.def} rows={s.rows} selected={selected} setMany={setMany} expandedUploads={expandedUploads} toggleExpanded={toggleExpanded} />
+          ))}
         </>
       )}
     </div>
+  );
+}
+
+// One section of My Requests: summary tiles (click one to show only those),
+// then the section's own table with column filters, sort, a totals row and
+// Export to Excel.
+function RequestsSection({
+  def,
+  rows,
+  selected,
+  setMany,
+  expandedUploads,
+  toggleExpanded,
+}: {
+  def: SectionDef;
+  rows: TopLevelRow[];
+  selected: Set<string>;
+  setMany: (ids: string[], on: boolean) => void;
+  expandedUploads: Set<string>;
+  toggleExpanded: (id: string) => void;
+}) {
+  const [tile, setTile] = useState<StageGroup | "open" | null>(null);
+  const tileRows = useMemo(() => (tile ? rows.filter((r) => rowItems(r).some((i) => inTile(i.stage, tile))) : rows), [rows, tile]);
+  const { filtered: visibleRows, filters, setFilter, clearFilters, activeCount } = useColumnFilters(tileRows, getRowValue);
+  const { sorted, sortKey, sortDir, toggle } = useTableSort(visibleRows, getRowValue);
+  const columns = MY_REQUEST_COLUMNS.map((c) => (c.key === "type" ? { ...c, label: def.firstColumn } : c));
+
+  const tiles = useMemo(() => {
+    const items = rows.flatMap(rowItems);
+    return TILES.map((t) => {
+      const its = items.filter((i) => inTile(i.stage, t.key));
+      return { ...t, count: its.length, amount: its.reduce((s, i) => s + i.amount, 0) };
+    });
+  }, [rows]);
+
+  const totals = useMemo(() => {
+    const sum = (key: string) => sorted.reduce((s, r) => s + (typeof getRowValue(r, key) === "number" ? (getRowValue(r, key) as number) : 0), 0);
+    return { proposed: sum("proposed"), cut: sum("cut"), approved: sum("approved") };
+  }, [sorted]);
+
+  const sectionSelectable = sorted.flatMap(openRequestIds);
+  const allOn = sectionSelectable.length > 0 && sectionSelectable.every((id) => selected.has(id));
+  const isRowSelected = (row: TopLevelRow) => {
+    const ids = openRequestIds(row);
+    return ids.length > 0 && ids.every((id) => selected.has(id));
+  };
+
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  async function exportExcel() {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const shortTitle = def.title.split(" — ")[0];
+      await exportTableToExcel({
+        filename: `My Requests - ${shortTitle} - ${new Date().toISOString().slice(0, 10)}`,
+        sheetName: shortTitle,
+        title: `My Requests — ${def.title}`,
+        columns: [{ header: "Submitted On" }, ...columns.map((c) => ({ header: c.label, numeric: c.numeric }))],
+        rows: [
+          ...sorted.map((row) => [row.createdAt.slice(0, 10), ...columns.map((c) => getRowValue(row, c.key))]),
+          ...(def.hasAmounts ? [["Total", ...columns.map((c) => (c.key in totals ? totals[c.key as keyof typeof totals] : null))]] : []),
+        ],
+      });
+    } catch {
+      setExportError("Could not export to Excel. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  return (
+    <section id={`my-requests-${def.key}`} className="scroll-mt-4 space-y-3 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h2 className="text-base font-semibold text-slate-800">{def.title}</h2>
+        <span className="text-xs text-slate-500">{rows.length} row(s)</span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        {tiles.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setTile((cur) => (cur === t.key ? null : t.key))}
+            className={`rounded-lg border p-3 text-left transition ${t.className} ${tile === t.key ? "ring-2 ring-emerald-600" : "hover:shadow-sm"}`}
+            title={tile === t.key ? "Show all" : `Show only: ${t.label}`}
+          >
+            <div className="text-xs font-medium opacity-80">{t.label}</div>
+            <div className="mt-0.5 text-lg font-bold">
+              {t.count} <span className="text-xs font-medium opacity-70">{def.unit}{t.count === 1 ? "" : "s"}</span>
+            </div>
+            {def.hasAmounts && <div className="text-sm font-semibold">{amount(t.amount)}</div>}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-start gap-3">
+        <FilterStatus count={visibleRows.length} total={rows.length} activeCount={activeCount + (tile ? 1 : 0)} onClear={() => { clearFilters(); setTile(null); }} />
+        {tile && <span className="text-xs text-slate-500">Showing: {TILES.find((t) => t.key === tile)?.label}</span>}
+        <div className="ml-auto flex items-center gap-3">
+          {exportError && <span className="text-xs text-red-700">{exportError}</span>}
+          <button
+            type="button"
+            onClick={exportExcel}
+            disabled={exporting || sorted.length === 0}
+            className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          >
+            {exporting ? "Exporting…" : "Export to Excel"}
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border border-slate-200">
+        <table className="w-full text-sm">
+          <thead className="bg-emerald-50 text-left text-xs tracking-wide text-emerald-800">
+            <tr>
+              <th rowSpan={2} className="w-8 px-3 py-2 align-middle">
+                <input
+                  type="checkbox"
+                  aria-label={`Select all open ${def.title} requests`}
+                  checked={allOn}
+                  disabled={sectionSelectable.length === 0}
+                  onChange={() => setMany(sectionSelectable, !allOn)}
+                />
+              </th>
+              {columns.map((c) => (
+                <SortableHeader key={c.key} label={c.label} sortKey={c.key} activeKey={sortKey} dir={sortDir} onToggle={toggle} align={c.numeric ? "right" : undefined} className="px-4 py-2" />
+              ))}
+            </tr>
+            <tr className="border-t border-emerald-100 bg-white">
+              {columns.map((c) => (
+                <ColumnFilterCell key={c.key} columnKey={c.key} label={c.label} numeric={c.numeric} filters={filters} onChange={setFilter} />
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.length === 0 && (
+              <tr>
+                <td colSpan={columns.length + 1} className="px-4 py-6 text-center text-sm text-slate-400">
+                  No requests match.
+                </td>
+              </tr>
+            )}
+            {sorted.map((row, i) => (
+              <Fragment key={row.id}>
+                <tr className={`border-t border-slate-100 ${isRowSelected(row) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : ""}`}>
+                  <td className="w-8 px-3 py-2">
+                    {openRequestIds(row).length > 0 && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${row.kind === "budget" ? row.data.ticketNumber ?? "request" : row.kind === "sbu-upload" ? sbuUploadLabel(row) : "request"}`}
+                        checked={isRowSelected(row)}
+                        onChange={() => setMany(openRequestIds(row), !isRowSelected(row))}
+                      />
+                    )}
+                  </td>
+                  {row.kind === "budget" ? (
+                    <>
+                      <td className="px-4 py-2 text-xs font-medium text-slate-500">{getRowValue(row, "type")}</td>
+                      <td className="px-4 py-2">
+                        <Link to={`/requests/${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
+                          {requestLineDisplay(row.data).name}
+                        </Link>
+                        {row.data.bulkUploadBatch && (
+                          <button
+                            onClick={() => downloadFile(`/budget-requests/bulk-upload/${row.data.bulkUploadBatch!.id}/source-file`, row.data.bulkUploadBatch!.sourceFileRef)}
+                            className="block text-xs text-emerald-700 hover:underline"
+                          >
+                            Download source file
+                          </button>
+                        )}
+                      </td>
+                      <td className="px-4 py-2 text-slate-500">{row.data.ticketNumber ?? "—"}</td>
+                      <td className="px-4 py-2 text-slate-500">{requestLineDisplay(row.data).budgetCode ?? "—"}</td>
+                      <td className="px-4 py-2 text-right font-medium text-slate-700">{amount(row.data.proposedAmount)}</td>
+                      {/* Notes_10: "Budget Cut" and "Approved Amount" — only
+                          the Budget Officer can set budgetCutAmount (enforced
+                          at /budget-requests/:id/budget-cut); this just
+                          surfaces what they set, net of it. */}
+                      <td className="px-4 py-2 text-right text-slate-500">{row.data.budgetCutAmount > 0 ? amount(row.data.budgetCutAmount) : "—"}</td>
+                      <td className="px-4 py-2 text-right font-medium text-emerald-800">{amount(row.data.proposedAmount - row.data.budgetCutAmount)}</td>
+                      <td className="px-4 py-2">
+                        <StatusBadge stage={row.data.currentStage} />
+                        <PendingReviewers names={row.data.pendingReviewers} />
+                      </td>
+                    </>
+                  ) : row.kind === "headcount" ? (
+                    <>
+                      <td className="px-4 py-2 text-xs font-medium text-slate-500">{manpowerTypeLabel(row.data)}</td>
+                      <td className="px-4 py-2">
+                        <Link to={`/requests/headcount/${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
+                          {manpowerItemLabel(row.data)}
+                        </Link>
+                      </td>
+                      {/* Notes_11: Manpower requests carry no amount / SAP
+                          figure of their own - N/A, not "—". */}
+                      <td className="px-4 py-2 text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-right text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-right text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-right text-slate-400">N/A</td>
+                      <td className="px-4 py-2">
+                        <StatusBadge stage={row.data.currentStage} />
+                        <PendingReviewers names={row.data.pendingReviewers} />
+                      </td>
+                    </>
+                  ) : row.kind === "revenue" ? (
+                    <>
+                      <td className="px-4 py-2 text-xs font-medium text-slate-500">Revenue</td>
+                      <td className="px-4 py-2">
+                        <Link to={`/requests/new?tab=revenue&batch=${row.data.id}`} className="font-medium text-emerald-800 hover:underline">
+                          {row.data.sbu} — {row.data.company?.name ?? "—"}
+                        </Link>
+                      </td>
+                      {/* Revenue batches carry a total tied to the
+                          Board-Approved Budget, not a per-line budget code/
+                          cut/approved split - N/A for those columns. */}
+                      <td className="px-4 py-2 text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-right font-medium text-slate-700">{amount(row.data.totalAmount)}</td>
+                      <td className="px-4 py-2 text-right text-slate-400">N/A</td>
+                      <td className="px-4 py-2 text-right text-slate-400">N/A</td>
+                      <td className="px-4 py-2">{REVENUE_STAGE_LABELS[row.data.currentStage] ?? row.data.currentStage}</td>
+                    </>
+                  ) : (
+                    (() => {
+                      const t = uploadTotals(row.rows);
+                      const stages = stageCounts(row.rows);
+                      const pending = [...new Set(row.rows.flatMap((r) => r.pendingReviewers ?? []))];
+                      return (
+                        <>
+                          <td className="px-4 py-2 text-xs font-medium text-slate-500">{row.label}</td>
+                          <td className="px-4 py-2">
+                            <Link to={`/requests/new?tab=${row.tab}&batch=${row.id}`} className="font-medium text-emerald-800 hover:underline">
+                              {sbuUploadLabel(row)}
+                            </Link>
+                            <button onClick={() => downloadFile(`/budget-requests/bulk-upload/${row.id}/source-file`, row.sourceFileRef)} className="block text-xs text-emerald-700 hover:underline">
+                              Download source file
+                            </button>
+                            <button type="button" onClick={() => toggleExpanded(row.id)} className="block text-xs text-slate-500 hover:text-slate-700 hover:underline">
+                              {expandedUploads.has(row.id) ? "Hide lines" : `Show ${row.rows.length} line${row.rows.length === 1 ? "" : "s"}`}
+                            </button>
+                          </td>
+                          <td className="px-4 py-2 text-slate-500">{valueRange(row.rows.map((r) => r.ticketNumber)) ?? "—"}</td>
+                          <td className="px-4 py-2 text-slate-500">{valueRange(row.rows.map((r) => requestLineDisplay(r).budgetCode)) ?? "—"}</td>
+                          <td className="px-4 py-2 text-right font-medium text-slate-700">{amount(t.proposed)}</td>
+                          <td className="px-4 py-2 text-right text-slate-500">{t.cut > 0 ? amount(t.cut) : "—"}</td>
+                          <td className="px-4 py-2 text-right font-medium text-emerald-800">{amount(t.approved)}</td>
+                          <td className="px-4 py-2">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {stages.map(([stage, count]) => (
+                                <span key={stage} className="inline-flex items-center gap-1">
+                                  <StatusBadge stage={stage} />
+                                  {stages.length > 1 && <span className="text-xs text-slate-500">×{count}</span>}
+                                </span>
+                              ))}
+                            </div>
+                            <PendingReviewers names={pending} />
+                          </td>
+                        </>
+                      );
+                    })()
+                  )}
+                </tr>
+                {row.kind === "sbu-upload" &&
+                  expandedUploads.has(row.id) &&
+                  row.rows.map((r) => (
+                    <tr key={r.id} className="border-t border-dashed border-slate-100 bg-slate-50/40">
+                      <td />
+                      <td className="px-4 py-1.5 pl-8 text-xs text-slate-400">
+                        <span className="mr-1 text-slate-300">↳</span>Line
+                      </td>
+                      <td className="px-4 py-1.5">
+                        <Link to={`/requests/${r.id}`} className="text-slate-600 hover:underline">
+                          {requestLineDisplay(r).name}
+                        </Link>
+                      </td>
+                      <td className="px-4 py-1.5 text-slate-500">{r.ticketNumber ?? "—"}</td>
+                      <td className="px-4 py-1.5 text-slate-500">{requestLineDisplay(r).budgetCode ?? "—"}</td>
+                      <td className="px-4 py-1.5 text-right text-slate-600">{amount(r.proposedAmount)}</td>
+                      <td className="px-4 py-1.5 text-right text-slate-500">{r.budgetCutAmount > 0 ? amount(r.budgetCutAmount) : "—"}</td>
+                      <td className="px-4 py-1.5 text-right text-slate-600">{amount(r.proposedAmount - r.budgetCutAmount)}</td>
+                      <td className="px-4 py-1.5">
+                        <StatusBadge stage={r.currentStage} />
+                        <PendingReviewers names={r.pendingReviewers} />
+                      </td>
+                    </tr>
+                  ))}
+                {row.kind === "headcount" &&
+                  ([
+                    ["Office 365 Account", row.office365?.stage],
+                    ["Mobile Phone Budget", row.mobilePhone?.stage],
+                  ] as const).map(
+                    ([label, stage]) =>
+                      stage && (
+                        <tr key={label} className="border-t border-dashed border-slate-100 bg-slate-50/40">
+                          <td />
+                          <td className="px-4 py-1.5 pl-8 text-xs text-slate-400">
+                            <span className="mr-1 text-slate-300">↳</span>
+                            {label}
+                          </td>
+                          <td className="px-4 py-1.5">
+                            <Link to={`/requests/headcount/${row.data.id}`} className="text-slate-500 hover:underline">
+                              Follow-on of {row.data.code} — {row.data.position}
+                            </Link>
+                          </td>
+                          <td className="px-4 py-1.5 text-slate-400">—</td>
+                          <td className="px-4 py-1.5 text-slate-400">—</td>
+                          <td className="px-4 py-1.5 text-slate-400">—</td>
+                          <td className="px-4 py-1.5 text-slate-400">—</td>
+                          <td className="px-4 py-1.5 text-slate-400">—</td>
+                          <td className="px-4 py-1.5">
+                            <StatusBadge stage={stage} />
+                          </td>
+                        </tr>
+                      )
+                  )}
+              </Fragment>
+            ))}
+          </tbody>
+          {def.hasAmounts && sorted.length > 0 && (
+            <tfoot>
+              <tr className="border-t-2 border-emerald-200 bg-emerald-50/60 font-semibold text-slate-800">
+                <td />
+                <td className="px-4 py-2" colSpan={4}>
+                  Total ({sorted.length} row{sorted.length === 1 ? "" : "s"} shown)
+                </td>
+                <td className="px-4 py-2 text-right">{amount(totals.proposed)}</td>
+                <td className="px-4 py-2 text-right">{totals.cut > 0 ? amount(totals.cut) : "—"}</td>
+                <td className="px-4 py-2 text-right text-emerald-800">{amount(totals.approved)}</td>
+                <td />
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </section>
   );
 }
 

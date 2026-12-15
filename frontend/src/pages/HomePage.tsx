@@ -5,6 +5,7 @@ import { CapPoolWidget } from "../components/CapPoolWidget";
 import { CompanyTotalsWidget } from "../components/CompanyTotalsWidget";
 import { DueDateBanner } from "../components/DueDateBanner";
 import { PortalRequestsList } from "../components/PortalRequestsList";
+import { MyRequestsSummary } from "../components/MyRequestsSummary";
 import { SectionLabel } from "../components/TabBar";
 import { api, type Department } from "../api/client";
 import { useFiscalYear } from "../lib/fiscalCycle";
@@ -37,6 +38,13 @@ export function HomePage() {
       .filter((r) => r.roleType !== "DEPARTMENT_HEAD" && r.department)
       .map((r) => r.department!.id)
   );
+  // No Cap & Pool card at all (not in a centralized department, and no
+  // centralized role) - show a summary of their own requests instead of an
+  // empty page. Waits for the department lists so it doesn't flash.
+  const listsLoaded = departments.length > 0 && coreDepartments.length > 0;
+  const showsCapPool =
+    (!!homeDept && coreDepartmentIds.has(homeDept.id)) || [...centralizedDeptIds].some((id) => coreDepartmentIds.has(id));
+  const showMyRequestsSummary = !isBudgetOfficer && listsLoaded && !showsCapPool;
 
   return (
     <div className="space-y-6">
@@ -63,13 +71,15 @@ export function HomePage() {
 
       {isBudgetOfficer && <CompanyTotalsWidget fiscalYear={FISCAL_YEAR} />}
 
+      {showMyRequestsSummary && <MyRequestsSummary fiscalYear={FISCAL_YEAR} />}
+
       {!isBudgetOfficer && homeDept && coreDepartmentIds.has(homeDept.id) && (
         <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="mb-2 text-sm font-semibold text-slate-700">{homeDept.name} — Budget Cap &amp; Pool</h2>
           <CapPoolWidget departmentId={homeDept.id} />
           <div className="mt-4">
             <SectionLabel>{FISCAL_YEAR} Portal Approved and Pending Requests Breakdown</SectionLabel>
-            <PortalRequestsList departmentId={homeDept.id} fiscalYear={FISCAL_YEAR} />
+            <PortalRequestsList departmentId={homeDept.id} fiscalYear={FISCAL_YEAR} departmentName={homeDept.name} />
           </div>
         </section>
       )}
@@ -85,7 +95,7 @@ export function HomePage() {
               <CapPoolWidget departmentId={dept.id} />
               <div className="mt-4">
                 <SectionLabel>{FISCAL_YEAR} Portal Approved and Pending Requests Breakdown</SectionLabel>
-                <PortalRequestsList departmentId={dept.id} fiscalYear={FISCAL_YEAR} />
+                <PortalRequestsList departmentId={dept.id} fiscalYear={FISCAL_YEAR} departmentName={dept.name} />
               </div>
             </section>
           );

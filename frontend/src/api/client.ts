@@ -95,6 +95,51 @@ export function downloadErrorMessage(err: unknown, fallback: string) {
   return err instanceof DownloadError ? err.message : fallback;
 }
 
+// GET /notifications - approvals of the signed-in user's own requests (see
+// backend/src/routes/notifications.ts).
+export interface InboxNotification {
+  id: string;
+  at: string;
+  kind: "budget" | "sbu-batch" | "headcount";
+  requestCategory: string | null;
+  title: string;
+  ticket: string | null;
+  stage: string;
+  nowStage: string;
+  final: boolean;
+  approvedBy: string;
+  comment: string | null;
+  amount: number | null;
+  lineCount: number | null;
+  link: string;
+}
+export interface InboxNotifications {
+  notifications: InboxNotification[];
+  seenAt: string | null;
+  unreadCount: number;
+}
+
+export interface ExportTableColumn {
+  header: string;
+  numeric?: boolean;
+  width?: number;
+}
+
+// "Export to Excel" for a table already on screen: sends exactly the rows
+// shown (after the user's filters and sort) to /export/table, which returns
+// them as an .xlsx - see backend/src/routes/exportTable.ts.
+export async function exportTableToExcel(payload: { filename: string; sheetName?: string; title?: string; columns: ExportTableColumn[]; rows: (string | number | null)[][] }) {
+  const res = await api.post("/export/table", payload, { responseType: "blob" });
+  const blobUrl = URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = `${payload.filename}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
 export interface RoleAssignmentSummary {
   roleType: string;
   // Phase 3's BU_FINANCE_HEAD/BU_HEAD/BU_FINANCE_OFFICER are SBU-scoped
@@ -502,6 +547,17 @@ export interface BudgetRequest {
   // backend/src/lib/budgetCode.ts's nextTicketNumber). Null only for requests
   // created before this field existed.
   ticketNumber: string | null;
+  // GET /budget-requests/:id only: other open requests from the same
+  // department + fiscal year for the same line item (or NPC project + SBU) -
+  // shown as a "possible duplicate" warning (backend lib/duplicateRequests.ts).
+  possibleDuplicates?: {
+    id: string;
+    ticketNumber: string | null;
+    currentStage: string;
+    proposedAmount: number;
+    createdByName: string;
+    createdAt: string;
+  }[];
   departmentId: string;
   fiscalYear: number;
   // Null for the SBU-batch categories (DOE/Commission/Cost of Sales/

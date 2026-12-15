@@ -11,6 +11,7 @@ import { evaluateSpendGridFormula, spreadByFrequency, spreadByMonthNumbers } fro
 import { useFiscalYear } from "../../lib/fiscalCycle";
 import { startUpload, useUploadTaskBySlot } from "../../lib/uploadManager";
 import { UploadedDraftsPanel, type UploadedDraft } from "../../components/UploadedDraftsPanel";
+import { PossibleDuplicatesWarning, type DuplicateMatch } from "../../components/PossibleDuplicatesWarning";
 import { NewExpenseRequestModal } from "./NewExpenseRequestModal";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -179,6 +180,15 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
 
   const itemsInCategory = useMemo(() => lineItems.filter((i) => i.category === category), [lineItems, category]);
   const selectedItem = lineItems.find((i) => i.id === expenseLineItemId);
+  // "Possible duplicate" warning: requests the department already has for
+  // this line item this fiscal year (GAE only - DOE/Commission are SBU
+  // uploads).
+  const { data: possibleDuplicates = [] } = useQuery({
+    queryKey: ["duplicate-check", "GAE", FISCAL_YEAR, expenseLineItemId],
+    queryFn: async () =>
+      (await api.get<DuplicateMatch[]>("/budget-requests/duplicate-check", { params: { category: "GAE", fiscalYear: FISCAL_YEAR, expenseLineItemId } })).data,
+    enabled: requestCategory === "GAE" && !!expenseLineItemId,
+  });
   // A Centralized Department Requestor raising a GAE request for their own
   // department has no separate Department Head to pick - Submit sends it
   // straight to their own Centralized Department Head (no L1 review stage).
@@ -539,6 +549,15 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
                     />
                   </div>
                 )}
+              </div>
+            )}
+
+            {requestCategory === "GAE" && expenseLineItemId && possibleDuplicates.length > 0 && (
+              <div className="mt-3">
+                <PossibleDuplicatesWarning
+                  matches={possibleDuplicates}
+                  intro={`Your department already has ${possibleDuplicates.length === 1 ? "a request" : `${possibleDuplicates.length} requests`} for ${selectedItem ? (selectedItem.company ? `${selectedItem.name} (${selectedItem.company.code})` : selectedItem.name) : "this line item"} in FY ${FISCAL_YEAR}. You can still continue if this is a separate need:`}
+                />
               </div>
             )}
 

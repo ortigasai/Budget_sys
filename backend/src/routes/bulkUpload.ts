@@ -19,6 +19,7 @@ import { NPC_LOCATION_VALUES, NPC_SBU_VALUES, npcSbuBudgetCodePrefix, type NpcLo
 import { buildTemplateHeader, companyLabel, extraFieldLabelsFor, parseExpenseRequestSheet, visibleLineItemsForRequest } from "../lib/expenseRequestTemplate";
 import { assertCanAccessBulkUploadBatch } from "../lib/bulkUploadAccess";
 import { buildSapUploadTemplate, SapTemplateError } from "../services/sapUploadTemplate";
+import { findPossibleDuplicates, type DuplicateMatch } from "../lib/duplicateRequests";
 
 export const bulkUploadRouter = Router();
 
@@ -31,6 +32,23 @@ interface CreatedDraft {
   ticketNumber: string;
   title: string;
   amount: number;
+  // Existing requests this one may duplicate (see lib/duplicateRequests.ts)
+  // - shown as a warning on the upload page. Rows of this same upload are
+  // not counted.
+  possibleDuplicates?: DuplicateMatch[];
+}
+
+// Fills in possibleDuplicates for every draft an upload just created.
+async function attachPossibleDuplicates(drafts: CreatedDraft[]) {
+  const ids = drafts.map((d) => d.id);
+  const rows = await prisma.budgetRequest.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, departmentId: true, fiscalYear: true, requestCategory: true, expenseLineItemId: true, npcSbu: true, projectTitle: true },
+  });
+  for (const d of drafts) {
+    const r = rows.find((x) => x.id === d.id);
+    if (r) d.possibleDuplicates = await findPossibleDuplicates(r, ids);
+  }
 }
 
 // The approver(s) picked on the upload page's own Approval section, applied
@@ -479,6 +497,10 @@ bulkUploadRouter.post(
     let created = 0;
     const createdRequests: CreatedDraft[] = [];
     const rowCount = parsed.rowCount;
+    // One Ticket # for the whole upload - every request it creates shares
+    // it (each still gets its own Budget Code). Taken on the first row that
+    // goes through, so an upload where every row fails uses none.
+    let uploadTicket: string | undefined;
 
     for (const parsedRow of parsed.rows) {
       let createdRequestId: string | undefined;
@@ -487,7 +509,8 @@ bulkUploadRouter.post(
         // submission via the Save Draft form (lib/budgetCode.ts) - this
         // sheet is many independent DOE requests, not one batch total.
         const budgetCode = sbu ? await nextBudgetCode(sbuBudgetCodePrefix(sbu), targetCalendarYear) : undefined;
-        const ticketNumber = await nextTicketNumber(targetCalendarYear);
+        uploadTicket ??= await nextTicketNumber(targetCalendarYear);
+        const ticketNumber = uploadTicket;
 
         const requestRecord = await prisma.budgetRequest.create({
           data: {
@@ -524,6 +547,7 @@ bulkUploadRouter.post(
       data: { rowCount, validationErrors: errors as unknown as Prisma.InputJsonValue, status },
     });
 
+    await attachPossibleDuplicates(createdRequests);
     res.status(201).json({ batch: updatedBatch, created, createdRequests, errors });
   })
 );
@@ -618,6 +642,8 @@ bulkUploadRouter.post(
     let created = 0;
     let rowCount = 0;
     const createdRequests: CreatedDraft[] = [];
+    // One Ticket # for the whole upload, same as the GAE upload above.
+    let uploadTicket: string | undefined;
 
     for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
       const row = sheet.getRow(rowNumber);
@@ -646,7 +672,8 @@ bulkUploadRouter.post(
         if (Number.isNaN(amount) || amount <= 0) throw new Error("Amount must be a positive number.");
 
         const budgetCode = await nextBudgetCode(npcSbuBudgetCodePrefix(npcSbu as NpcSbu, location as NpcLocation), targetCalendarYear);
-        const ticketNumber = await nextTicketNumber(targetCalendarYear);
+        uploadTicket ??= await nextTicketNumber(targetCalendarYear);
+        const ticketNumber = uploadTicket;
         const expenseLineItem = await prisma.expenseLineItem.create({
           data: {
             name: projectTitle,
@@ -703,6 +730,7 @@ bulkUploadRouter.post(
       data: { rowCount, validationErrors: errors as unknown as Prisma.InputJsonValue, status },
     });
 
+    await attachPossibleDuplicates(createdRequests);
     res.status(201).json({ batch: updatedBatch, created, createdRequests, errors });
   })
 );

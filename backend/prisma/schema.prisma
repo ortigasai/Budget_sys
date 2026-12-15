@@ -287,6 +287,9 @@ model User {
   departmentId String?
   department   Department? @relation(fields: [departmentId], references: [id])
   createdAt DateTime @default(now())
+  // Inbox notifications ("your request was approved") newer than this are
+  // shown as new. Null = never opened the Inbox since notifications began.
+  notificationsSeenAt DateTime?
 
   roleAssignments        RoleAssignment[] @relation("AssignedUser")
   sbuRoleAssignments     SbuRoleAssignment[] @relation("SbuAssignedUser")

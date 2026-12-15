@@ -1,14 +1,64 @@
 import { RequestBudgetSummary } from "../components/RequestBudgetSummary";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, downloadFile, MANPOWER_REQUEST_TYPE_LABELS, requestLineDisplay, type AdditionalHeadcountRequest, type BudgetRequest, type DemoUser, type HeadcountReviewDecision, type MobilePhoneBudgetRequest, type Office365AccountRequest, type ReviewDecision, type RevenueBatchSummary } from "../api/client";
-import { StatusBadge } from "../components/StatusBadge";
+import { DataTable, type DataColumn } from "../components/DataTable";
+import { REQUEST_CATEGORY_LABELS } from "./MyRequestsPage";
+import { api, downloadFile, MANPOWER_REQUEST_TYPE_LABELS, NPC_SBU_OPTIONS, requestLineDisplay, SBU_OPTIONS, type AdditionalHeadcountRequest, type BudgetRequest, type DemoUser, type HeadcountReviewDecision, type InboxNotification, type InboxNotifications, type MobilePhoneBudgetRequest, type Office365AccountRequest, type ReviewDecision, type RevenueBatchSummary } from "../api/client";
+import { STAGE_LABELS, StatusBadge } from "../components/StatusBadge";
 import { SearchableSelect } from "../components/SearchableSelect";
 import { PageHeader } from "../components/PageHeader";
 import { roleLabel } from "../components/RoleSwitcher";
 import { useFiscalYear } from "../lib/fiscalCycle";
 import { NewExpenseRequestsInboxSection } from "./NewExpenseRequestsInboxSection";
+
+const SBU_LABEL = Object.fromEntries(SBU_OPTIONS.map((o) => [o.value, o.label])) as Record<string, string>;
+const NPC_SBU_LABEL = Object.fromEntries(NPC_SBU_OPTIONS.map((o) => [o.value, o.label])) as Record<string, string>;
+
+// Shared by the Budget Requests table and Review History, so both filter and
+// export the same way.
+function requestType(r: BudgetRequest) {
+  return REQUEST_CATEGORY_LABELS[r.requestCategory] ?? r.requestCategory;
+}
+function requestItem(r: BudgetRequest) {
+  return r.requestCategory === "NPC" && r.projectTitle ? r.projectTitle : requestLineDisplay(r).name;
+}
+// GAE: the line item's owning (centralized) department. SBU uploads and NPC
+// have none, so their SBU stands in.
+function owningDepartment(r: BudgetRequest) {
+  return requestLineDisplay(r).ownerDepartmentName ?? (r.sbu ? SBU_LABEL[r.sbu] ?? r.sbu : r.npcSbu ? NPC_SBU_LABEL[r.npcSbu] ?? r.npcSbu : null);
+}
+
+export const budgetRequestColumns: DataColumn<BudgetRequest>[] = [
+  { key: "type", label: "Type", value: requestType, className: "text-xs font-medium text-slate-500" },
+  { key: "category", label: "Expense Category", value: (r) => r.expenseLineItem?.category ?? null, className: "text-xs text-slate-600" },
+  {
+    key: "item",
+    label: "Expense Line Item",
+    value: requestItem,
+    render: (r) => (
+      <>
+        <Link to={`/requests/${r.id}`} className="font-medium text-emerald-800 hover:underline">
+          {requestItem(r)}
+        </Link>
+        {r.bulkUploadBatch && (
+          <button onClick={() => downloadFile(`/budget-requests/bulk-upload/${r.bulkUploadBatch!.id}/source-file`, r.bulkUploadBatch!.sourceFileRef)} className="block text-xs text-emerald-700 hover:underline">
+            Download source file
+          </button>
+        )}
+      </>
+    ),
+  },
+  { key: "requestingDept", label: "Requesting Department", value: (r) => r.department.name, className: "text-xs text-slate-600" },
+  { key: "owningDept", label: "Owning Department", value: owningDepartment, className: "text-xs text-slate-600" },
+  { key: "requestor", label: "Requestor", value: (r) => r.createdBy?.name ?? null, className: "text-xs text-slate-600" },
+  { key: "ticket", label: "Ticket #", value: (r) => r.ticketNumber ?? null, className: "whitespace-nowrap text-slate-500" },
+  { key: "budgetCode", label: "Budget Code", value: (r) => requestLineDisplay(r).budgetCode ?? null, className: "whitespace-nowrap text-slate-500" },
+  { key: "proposed", label: "Proposed Amount", numeric: true, value: (r) => r.proposedAmount, className: "font-medium text-slate-700" },
+  { key: "cut", label: "Budget Cut", numeric: true, value: (r) => (r.budgetCutAmount > 0 ? r.budgetCutAmount : null), className: "text-slate-500" },
+  { key: "approved", label: "Approved Amount", numeric: true, value: (r) => r.proposedAmount - r.budgetCutAmount, className: "font-medium text-emerald-800" },
+  { key: "stage", label: "Stage", value: (r) => STAGE_LABELS[r.currentStage] ?? r.currentStage, render: (r) => <StatusBadge stage={r.currentStage} /> },
+];
 
 const HEADCOUNT_DECISION_ENDPOINT: Record<string, string> = {
   DEPT_HEAD_REVIEW: "dept-head",
@@ -61,6 +111,107 @@ function MyReturnedRequestsSection() {
       })}
     </div>
   );
+}
+
+// "Your request was approved" - one entry per approval of the user's own
+// requests, newest first. Opening the Inbox marks them seen (the sidebar's
+// bell count clears), but entries that were new keep their "New" tag until
+// the user leaves the page.
+function NotificationsSection() {
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ["notifications"],
+    queryFn: async () => (await api.get<InboxNotifications>("/notifications")).data,
+    refetchInterval: 60_000,
+  });
+  const [seenBefore, setSeenBefore] = useState<string | null | undefined>(undefined);
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    if (!data || seenBefore !== undefined) return;
+    setSeenBefore(data.seenAt);
+    if (data.unreadCount > 0) {
+      api
+        .post<{ seenAt: string }>("/notifications/seen")
+        .then((res) => queryClient.setQueryData<InboxNotifications>(["notifications"], (old) => (old ? { ...old, seenAt: res.data.seenAt, unreadCount: 0 } : old)))
+        .catch(() => undefined);
+    }
+  }, [data, seenBefore, queryClient]);
+
+  if (!data) return null;
+  const items = data.notifications;
+  const isNew = (n: InboxNotification) => seenBefore === null || (!!seenBefore && n.at > seenBefore);
+  const newCount = items.filter(isNew).length;
+  const shown = showAll ? items : items.slice(0, 5);
+
+  return (
+    <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-4 shadow-sm">
+      <div className="mb-2 flex items-center gap-2">
+        <span aria-hidden>🔔</span>
+        <h2 className="text-sm font-semibold tracking-wide text-sky-900">Notifications</h2>
+        {newCount > 0 && <span className="rounded-full bg-sky-500 px-2 py-0.5 text-[11px] font-bold text-white">{newCount} new</span>}
+      </div>
+      {items.length === 0 ? (
+        <div className="text-sm text-slate-500">No notifications yet. You'll be notified here each time one of your requests is approved.</div>
+      ) : (
+        <ul className="space-y-1.5">
+          {shown.map((n) => (
+            <li key={n.id}>
+              <Link
+                to={n.link}
+                className={`flex items-start gap-3 rounded-md border px-3 py-2 text-sm hover:bg-white ${isNew(n) ? "border-sky-300 bg-white" : "border-transparent bg-white/60"}`}
+              >
+                <span aria-hidden className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${n.final ? "bg-emerald-600" : "bg-sky-500"}`}>
+                  ✓
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-slate-700">
+                    {n.final ? (
+                      <>
+                        Your request <span className="font-semibold text-emerald-800">{notificationTitle(n)}</span> is <span className="font-semibold text-emerald-700">fully approved</span> — final approval by {n.approvedBy}.
+                      </>
+                    ) : (
+                      <>
+                        Your request <span className="font-semibold text-emerald-800">{notificationTitle(n)}</span> was approved by <span className="font-medium">{n.approvedBy}</span> ({StageLabel(n.stage)}).
+                      </>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {[
+                      n.ticket ? `Ticket #${n.ticket}` : null,
+                      n.amount !== null ? peso(n.amount) : null,
+                      n.final ? null : `Now at: ${STAGE_LABELS[n.nowStage] ?? StageLabel(n.nowStage)}`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </div>
+                  {n.comment && <div className="text-xs italic text-slate-500">"{n.comment}"</div>}
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  {isNew(n) && <span className="rounded bg-sky-500 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">New</span>}
+                  <span className="whitespace-nowrap text-xs text-slate-400">{new Date(n.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
+                </div>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+      {items.length > 5 && (
+        <button type="button" onClick={() => setShowAll((s) => !s)} className="mt-2 text-xs font-medium text-sky-800 hover:underline">
+          {showAll ? "Show fewer" : `Show all ${items.length}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function notificationTitle(n: InboxNotification) {
+  if (n.kind === "sbu-batch") {
+    const type = REQUEST_CATEGORY_LABELS[n.requestCategory ?? ""] ?? n.requestCategory;
+    return `${type} upload — ${SBU_LABEL[n.title] ?? n.title}${n.lineCount && n.lineCount > 1 ? ` (${n.lineCount} lines)` : ""}`;
+  }
+  if (n.kind === "headcount") return `Manpower Request — ${n.title}`;
+  const type = REQUEST_CATEGORY_LABELS[n.requestCategory ?? ""] ?? n.requestCategory;
+  return `${type}: ${n.title}`;
 }
 
 function HeadcountInboxSection() {
@@ -635,25 +786,46 @@ function ReviewHistorySection() {
 
   const [open, setOpen] = useState(false);
 
-  const entries = [
-    ...budgetHistory.map((r) => ({
-      id: `budget-${r.id}`,
-      label: requestLineDisplay(r).name,
-      sublabel: `${r.department.name}${requestLineDisplay(r).ownerDepartmentName ? ` → ${requestLineDisplay(r).ownerDepartmentName}` : ""} · ${r.proposedAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`,
-      link: `/requests/${r.id}`,
-      decision: r.myDecision,
-    })),
+  const blank = { category: null, owningDept: null, requestor: null, ticket: null, budgetCode: null, proposed: null, cut: null, approved: null, currentStage: null } as const;
+  const entries: HistoryEntry[] = [
+    // Revenue's CC-GL rows are left out here - each Revenue batch is one
+    // entry below, the way it's reviewed.
+    ...budgetHistory
+      .filter((r) => r.requestCategory !== "REVENUE")
+      .map((r) => ({
+        id: `budget-${r.id}`,
+        type: requestType(r),
+        category: r.expenseLineItem?.category ?? null,
+        item: requestItem(r),
+        requestingDept: r.department.name,
+        owningDept: owningDepartment(r),
+        requestor: r.createdBy?.name ?? null,
+        ticket: r.ticketNumber ?? null,
+        budgetCode: requestLineDisplay(r).budgetCode ?? null,
+        proposed: r.proposedAmount,
+        cut: r.budgetCutAmount > 0 ? r.budgetCutAmount : null,
+        approved: r.proposedAmount - r.budgetCutAmount,
+        currentStage: STAGE_LABELS[r.currentStage] ?? r.currentStage,
+        link: `/requests/${r.id}`,
+        decision: r.myDecision,
+      })),
     ...headcountHistory.map((r) => ({
+      ...blank,
       id: `headcount-${r.id}`,
-      label: `${r.position} (Rank ${r.rank}) — ${r.company.code}`,
-      sublabel: r.department.name,
-      link: undefined,
+      type: MANPOWER_REQUEST_TYPE_LABELS[r.requestType] ?? "Manpower Request",
+      item: `${r.position} (Rank ${r.rank}) — ${r.company.code}`,
+      requestingDept: r.department.name,
+      requestor: r.createdBy?.name ?? null,
+      currentStage: STAGE_LABELS[r.currentStage] ?? StageLabel(r.currentStage),
+      link: `/requests/headcount/${r.id}`,
       decision: r.myDecision,
     })),
     ...forecastHistory.map((s) => ({
+      ...blank,
       id: `forecast-${s.id}`,
-      label: `${s.department.name} — ${forecastYear} Remaining Months Forecast`,
-      sublabel: undefined,
+      type: "Forecast",
+      item: `${forecastYear} Remaining Months Forecast`,
+      requestingDept: s.department.name,
       link: "/forecast",
       decision: s.myDecision,
     })),
@@ -662,27 +834,41 @@ function ReviewHistorySection() {
     // of the two stages *this* viewer decided into `myDecision`, so it's
     // used directly rather than re-derived here.
     ...office365History.map((r) => ({
+      ...blank,
       id: `office365-${r.id}`,
-      label: `Office 365 Account — ${r.additionalHeadcountRequest.code} — ${r.additionalHeadcountRequest.position} (${r.additionalHeadcountRequest.company.code})`,
-      sublabel: `${r.additionalHeadcountRequest.department.name} · ${StageLabel(r.myDecision!.stage)}`,
+      type: "Office 365 Account",
+      item: `${r.additionalHeadcountRequest.code} — ${r.additionalHeadcountRequest.position} (${r.additionalHeadcountRequest.company.code})`,
+      requestingDept: r.additionalHeadcountRequest.department.name,
+      requestor: r.additionalHeadcountRequest.createdBy?.name ?? null,
       link: undefined,
       decision: r.myDecision!,
     })),
     ...mobilePhoneBudgetHistory.map((r) => ({
+      ...blank,
       id: `mobile-phone-budget-${r.id}`,
-      label: `Mobile Phone Budget — ${r.additionalHeadcountRequest.code} — ${r.additionalHeadcountRequest.position} (${r.additionalHeadcountRequest.company.code})`,
-      sublabel: `${r.additionalHeadcountRequest.department.name} · ${StageLabel(r.myDecision!.stage)}`,
+      type: "Mobile Phone Budget",
+      item: `${r.additionalHeadcountRequest.code} — ${r.additionalHeadcountRequest.position} (${r.additionalHeadcountRequest.company.code})`,
+      requestingDept: r.additionalHeadcountRequest.department.name,
+      requestor: r.additionalHeadcountRequest.createdBy?.name ?? null,
       link: undefined,
       decision: r.myDecision!,
     })),
     ...revenueBatchHistory.map((b) => ({
+      ...blank,
       id: `revenue-batch-${b.id}`,
-      label: `Revenue Batch — ${b.sbu} · ${b.company?.name}`,
-      sublabel: `${b.rowCount} CC-GL row(s) · ${peso(b.totalAmount)} · ${StageLabel(b.myDecision.stage)}`,
-      link: undefined,
+      type: "Revenue",
+      item: `${b.rowCount} CC-GL row(s) · ${b.company?.name ?? "—"}`,
+      requestingDept: null,
+      owningDept: b.sbu ? SBU_LABEL[b.sbu] ?? b.sbu : null,
+      proposed: b.totalAmount,
+      approved: b.totalAmount,
+      currentStage: STAGE_LABELS[b.currentStage] ?? StageLabel(b.currentStage),
+      link: `/requests/new?tab=revenue&batch=${b.id}`,
       decision: b.myDecision,
     })),
-  ].sort((a, b) => new Date(b.decision.timestamp).getTime() - new Date(a.decision.timestamp).getTime());
+  ]
+    .filter((e) => !!e.decision)
+    .sort((a, b) => new Date(b.decision.timestamp).getTime() - new Date(a.decision.timestamp).getTime());
 
   if (entries.length === 0) return null;
 
@@ -693,34 +879,59 @@ function ReviewHistorySection() {
         Review History
         <span className="text-xs font-normal normal-case text-slate-400">{open ? "(hide)" : "(show)"}</span>
       </button>
-      {open && (
-        <div className="space-y-2">
-          {entries.map((e) => (
-            <div key={e.id} className="rounded-lg border border-slate-200 bg-white p-3 text-sm shadow-sm">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  {e.link ? (
-                    <Link to={e.link} className="font-medium text-emerald-800 hover:underline">
-                      {e.label}
-                    </Link>
-                  ) : (
-                    <span className="font-medium text-slate-700">{e.label}</span>
-                  )}
-                  {e.sublabel && <div className="text-xs text-slate-500">{e.sublabel}</div>}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <DecisionBadge decision={e.decision.decision} />
-                  <span className="text-xs text-slate-400">{new Date(e.decision.timestamp).toLocaleDateString()}</span>
-                </div>
-              </div>
-              {e.decision.comment && <div className="mt-1 text-xs italic text-slate-500">"{e.decision.comment}"</div>}
-            </div>
-          ))}
-        </div>
-      )}
+      {open && <DataTable rows={entries} columns={HISTORY_COLUMNS} rowKey={(e) => e.id} exportName={`Inbox - Review History - ${new Date().toISOString().slice(0, 10)}`} exportTitle="Inbox - Review History (your own decisions)" />}
     </div>
   );
 }
+
+interface HistoryEntry {
+  id: string;
+  type: string;
+  category: string | null;
+  item: string;
+  requestingDept: string | null;
+  owningDept: string | null;
+  requestor: string | null;
+  ticket: string | null;
+  budgetCode: string | null;
+  proposed: number | null;
+  cut: number | null;
+  approved: number | null;
+  currentStage: string | null;
+  link: string | undefined;
+  decision: { stage: string; decision: string; comment: string | null; timestamp: string };
+}
+
+const HISTORY_COLUMNS: DataColumn<HistoryEntry>[] = [
+  { key: "decidedOn", label: "Decided On", value: (e) => e.decision.timestamp.slice(0, 10), render: (e) => new Date(e.decision.timestamp).toLocaleDateString(), className: "whitespace-nowrap text-xs text-slate-500" },
+  { key: "type", label: "Type", value: (e) => e.type, className: "text-xs font-medium text-slate-500" },
+  { key: "category", label: "Expense Category", value: (e) => e.category, className: "text-xs text-slate-600" },
+  {
+    key: "item",
+    label: "Expense Line Item",
+    value: (e) => e.item,
+    render: (e) =>
+      e.link ? (
+        <Link to={e.link} className="font-medium text-emerald-800 hover:underline">
+          {e.item}
+        </Link>
+      ) : (
+        <span className="font-medium text-slate-700">{e.item}</span>
+      ),
+  },
+  { key: "requestingDept", label: "Requesting Department", value: (e) => e.requestingDept, className: "text-xs text-slate-600" },
+  { key: "owningDept", label: "Owning Department", value: (e) => e.owningDept, className: "text-xs text-slate-600" },
+  { key: "requestor", label: "Requestor", value: (e) => e.requestor, className: "text-xs text-slate-600" },
+  { key: "ticket", label: "Ticket #", value: (e) => e.ticket, className: "whitespace-nowrap text-slate-500" },
+  { key: "budgetCode", label: "Budget Code", value: (e) => e.budgetCode, className: "whitespace-nowrap text-slate-500" },
+  { key: "proposed", label: "Proposed Amount", numeric: true, value: (e) => e.proposed, className: "font-medium text-slate-700" },
+  { key: "cut", label: "Budget Cut", numeric: true, value: (e) => e.cut, className: "text-slate-500" },
+  { key: "approved", label: "Approved Amount", numeric: true, value: (e) => e.approved, className: "font-medium text-emerald-800" },
+  { key: "myStage", label: "My Stage", value: (e) => StageLabel(e.decision.stage), className: "text-xs text-slate-600" },
+  { key: "decision", label: "My Decision", value: (e) => DECISION_LABELS[e.decision.decision] ?? e.decision.decision, render: (e) => <DecisionBadge decision={e.decision.decision} /> },
+  { key: "comment", label: "My Comment", value: (e) => e.decision.comment ?? null, className: "max-w-xs text-xs italic text-slate-500" },
+  { key: "currentStage", label: "Current Stage", value: (e) => e.currentStage, className: "text-xs text-slate-600" },
+];
 
 export function InboxPage() {
   const queryClient = useQueryClient();
@@ -798,6 +1009,7 @@ export function InboxPage() {
   return (
     <div className="space-y-6">
       <PageHeader subtitle="Requests, headcount asks, forecast, and Revenue batch approvals waiting on your review." />
+      <NotificationsSection />
       <MyReturnedRequestsSection />
       <HeadcountInboxSection />
       <Office365InboxSection />
@@ -829,74 +1041,69 @@ export function InboxPage() {
         <div className="rounded-lg border border-dashed border-slate-300 bg-white/60 p-6 text-center text-sm text-slate-400">Nothing waiting on you right now.</div>
       ) : (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="rounded bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white">{requests.length}</span>
-            <h2 className="text-sm font-semibold tracking-wide text-emerald-800">Budget Requests</h2>
-            <label className="ml-2 flex items-center gap-1.5 text-xs text-slate-600">
-              <input
-                type="checkbox"
-                checked={selected.size > 0 && selected.size === requests.length}
-                onChange={(e) => setSelected(e.target.checked ? new Set(requests.map((r) => r.id)) : new Set())}
-              />
-              Select all
-            </label>
-            {selected.size > 0 && (
-              <button
-                onClick={() => bulkApprove.mutate()}
-                disabled={bulkApprove.isPending}
-                className="rounded bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
-              >
-                {bulkApprove.isPending ? "Approving…" : `Approve Selected (${selected.size})`}
-              </button>
-            )}
-          </div>
-          {requests.map((r) => {
-            const isOpen = expanded === r.id;
+          <DataTable
+            rows={requests}
+            columns={budgetRequestColumns}
+            rowKey={(r) => r.id}
+            exportName={`Inbox - Budget Requests - ${new Date().toISOString().slice(0, 10)}`}
+            exportTitle="Inbox - Budget Requests waiting on your review"
+            emptyText="Nothing waiting on you right now."
+            toolbar={
+              <>
+                <span className="rounded bg-emerald-700 px-2 py-0.5 text-xs font-bold text-white">{requests.length}</span>
+                <h2 className="text-sm font-semibold tracking-wide text-emerald-800">Budget Requests</h2>
+                {selected.size > 0 && (
+                  <>
+                    <button
+                      onClick={() => bulkApprove.mutate()}
+                      disabled={bulkApprove.isPending}
+                      className="rounded bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                    >
+                      {bulkApprove.isPending ? "Approving…" : `Approve Selected (${selected.size})`}
+                    </button>
+                    <button type="button" onClick={() => setSelected(new Set())} className="text-xs text-slate-500 hover:text-slate-700">
+                      Clear selection
+                    </button>
+                  </>
+                )}
+              </>
+            }
+            leading={{
+              header: (visible) => {
+                const allOn = visible.length > 0 && visible.every((r) => selected.has(r.id));
+                return (
+                  <input
+                    type="checkbox"
+                    aria-label="Select all shown requests"
+                    title="Select every request shown (after filters)"
+                    checked={allOn}
+                    onChange={() => setSelected(allOn ? new Set() : new Set(visible.map((r) => r.id)))}
+                  />
+                );
+              },
+              cell: (r) => <input type="checkbox" aria-label={`Select ${r.ticketNumber ?? "request"}`} checked={selected.has(r.id)} onChange={() => toggleSelected(r.id)} />,
+            }}
+            rowClassName={(r, i) => (expanded === r.id || selected.has(r.id) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : "")}
+            trailing={{
+              cell: (r) => (
+                <button
+                  onClick={() => {
+                    setExpanded(expanded === r.id ? null : r.id);
+                    setComment("");
+                    setError(null);
+                  }}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-100"
+                >
+                  {expanded === r.id ? "Close" : "Review"}
+                </button>
+              ),
+            }}
+            expanded={(r) => {
+            if (expanded !== r.id) return null;
             const nav = r as BudgetRequest & { nextStage?: string | null; previousStage?: string | null };
             const busy = decide.isPending || reassign.isPending || cancel.isPending;
-
             return (
-              <div key={r.id} className="rounded-lg border border-slate-200 border-l-4 border-l-amber-400 bg-white p-4 text-sm shadow-sm">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-start gap-3">
-                    <input type="checkbox" className="mt-1" checked={selected.has(r.id)} onChange={() => toggleSelected(r.id)} />
-                    <div>
-                      <div className="text-xs font-medium tracking-wide text-slate-400">{requestLineDisplay(r).category}</div>
-                      <Link to={`/requests/${r.id}`} className="font-medium text-emerald-800 hover:underline">
-                        {requestLineDisplay(r).name}
-                      </Link>
-                      <div className="text-xs text-slate-500">
-                        {r.ticketNumber && `Ticket #${r.ticketNumber} · `}
-                        {r.department.name}
-                        {requestLineDisplay(r).ownerDepartmentName ? ` → ${requestLineDisplay(r).ownerDepartmentName}` : ""} · {r.proposedAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })} · by {r.createdBy.name}
-                      </div>
-                      {r.bulkUploadBatch && (
-                        <button
-                          onClick={() => downloadFile(`/budget-requests/bulk-upload/${r.bulkUploadBatch!.id}/source-file`, r.bulkUploadBatch!.sourceFileRef)}
-                          className="mt-1 text-xs text-emerald-700 hover:underline"
-                        >
-                          Download source file
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <StatusBadge stage={r.currentStage} />
-                    <button
-                      onClick={() => {
-                        setExpanded(isOpen ? null : r.id);
-                        setComment("");
-                        setError(null);
-                      }}
-                      className="rounded border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100"
-                    >
-                      {isOpen ? "Close" : "Review"}
-                    </button>
-                  </div>
-                </div>
-
-                {isOpen && (
-                  <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
+                  <div className="space-y-2 text-sm">
                     <div className="text-slate-600">{r.businessJustification}</div>
                     {(r.requestCategory === "NPC" || r.requestCategory === "GAE") && (
                       <div className="max-w-xl">
@@ -937,10 +1144,9 @@ export function InboxPage() {
                       </button>
                     </div>
                   </div>
-                )}
-              </div>
             );
-          })}
+            }}
+          />
         </div>
       )}
       <ReviewHistorySection />

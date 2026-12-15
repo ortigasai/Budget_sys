@@ -12,6 +12,7 @@ import {
 } from "../services/headcountWorkflowService";
 import { resolveHeadcountRequestPendingReviewers } from "../lib/pendingReviewers";
 import { isHrAnalystReviewer, isHrHeadApprover } from "../lib/headcountHrHead";
+import { REVIEW_HISTORY_LIMIT } from "../lib/reviewHistory";
 
 export const additionalHeadcountRouter = Router();
 
@@ -210,7 +211,7 @@ additionalHeadcountRouter.get(
         return { ...r, myDecision: mine[mine.length - 1] };
       })
       .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, 20);
+      .slice(0, REVIEW_HISTORY_LIMIT);
     res.json(withMyDecision);
   })
 );
@@ -299,7 +300,7 @@ additionalHeadcountRouter.get(
     const withMyDecision = requests
       .map((r) => ({ ...r, myDecision: myFollowOnDecision(r, req.user!.id) }))
       .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, 20);
+      .slice(0, REVIEW_HISTORY_LIMIT);
     res.json(withMyDecision);
   })
 );
@@ -362,7 +363,7 @@ additionalHeadcountRouter.get(
     const withMyDecision = requests
       .map((r) => ({ ...r, myDecision: myFollowOnDecision(r, req.user!.id) }))
       .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, 20);
+      .slice(0, REVIEW_HISTORY_LIMIT);
     res.json(withMyDecision);
   })
 );

@@ -16,6 +16,7 @@ import { CORE_CENTRALIZED_DEPARTMENT_NAMES } from "../lib/coreDepartments";
 import { getFiscalCycle } from "../lib/fiscalCycle";
 import { NPC_GROUP_SCOPE_TO_SBU, NPC_SBU_VALUES } from "../lib/npcSbu";
 import { forecastDepartmentIdsForUser } from "../lib/forecastDepartments";
+import { REVIEW_HISTORY_LIMIT } from "../lib/reviewHistory";
 
 export const forecastRouter = Router();
 
@@ -66,7 +67,7 @@ forecastRouter.get(
         return { ...s, myDecision: mine[mine.length - 1] };
       })
       .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, 20);
+      .slice(0, REVIEW_HISTORY_LIMIT);
     res.json(withMyDecision);
   })
 );
