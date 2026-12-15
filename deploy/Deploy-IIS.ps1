@@ -566,6 +566,17 @@ $webConfig = @"
       <mimeMap fileExtension=".json" mimeType="application/json" />
     </staticContent>
   </system.webServer>
+  <!-- Browsers must recheck index.html on every visit (a cheap 304 when it hasn't
+       changed). Without this they may keep an old copy after a deploy that still
+       points at the previous build's script files - a blank or out-of-date page
+       until the user hard-refreshes. The hashed files under assets/ stay cacheable. -->
+  <location path="index.html">
+    <system.webServer>
+      <staticContent>
+        <clientCache cacheControlMode="DisableCache" />
+      </staticContent>
+    </system.webServer>
+  </location>
 </configuration>
 "@
 Set-Content -Path (Join-Path $distPath "web.config") -Value $webConfig -Encoding UTF8

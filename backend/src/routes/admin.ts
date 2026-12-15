@@ -1026,7 +1026,7 @@ adminRouter.post(
               // each with an Original figure and an Additions/Reductions one.
               npcSbu: z.enum(NPC_SBU_VALUES).nullable().optional(),
               isAdjustment: z.boolean().optional(),
-              // Only an Additions/Reductions figure may be negative (checked below).
+              // Only Interest expense, Other income and Additions/Reductions may be negative (checked below).
               amount: z.number(),
             })
           )
@@ -1041,9 +1041,11 @@ adminRouter.post(
         const sbu = cell.requestCategory === RequestCategory.GAE || isNpc ? null : cell.sbu ?? null;
         const npcSbu = isNpc ? cell.npcSbu! : null;
         const isAdjustment = isNpc && !!cell.isAdjustment;
-        // Other income may be negative (a net other loss); other lines can't, except NPC Additions/Reductions.
-        if (!isAdjustment && cell.requestCategory !== RequestCategory.OTHER_INCOME && cell.amount < 0) {
-          throw new HttpError(400, "Board-Approved amounts can't be negative - only Other income and Additions/Reductions can.");
+        // Other income may be negative (a net other loss) and Interest expense may be
+        // negative (net interest income); other lines can't, except NPC Additions/Reductions.
+        const mayBeNegative = isAdjustment || cell.requestCategory === RequestCategory.OTHER_INCOME || cell.requestCategory === RequestCategory.INTEREST_EXPENSE;
+        if (!mayBeNegative && cell.amount < 0) {
+          throw new HttpError(400, "Board-Approved amounts can't be negative - only Interest expense, Other income and Additions/Reductions can.");
         }
         const latest = await tx.boardApprovedBudget.findFirst({
           where: { fiscalYear, requestCategory: cell.requestCategory, sbu, npcSbu, isAdjustment },
