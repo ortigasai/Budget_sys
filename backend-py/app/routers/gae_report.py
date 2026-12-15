@@ -18,7 +18,7 @@ from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlmodel import Session, select
 
 from ..auth import AuthedUser, get_current_user
@@ -287,3 +287,134 @@ def gae_report(
         detailed.append(ReportRowOut(key=f"total-{type_norm}", label=f"Total {section_label}", level=0, isTotal=True, series=_series(_sum_aggs(*section_aggs))))
 
     return GaeReportOut(fiscalYear=fiscalYear, asOfMonth=as_of, main=main, detailed=detailed, unmappedSubTypes=sorted(unmapped))
+
+
+# ---------------------------------------------------------------------------
+# Budget Finalization & Upload's GAE Report: the same Main/Detailed rows, built
+# from the year's GAE requests that reached the Budget Officer (pending review
+# or finalized) - Budget is what was requested, Budget Cut is the Budget
+# Officer's cut on those requests, Revised Budget is Budget less the cut.
+# ---------------------------------------------------------------------------
+
+FINALIZATION_STAGES = ("BUDGET_OFFICER_REVIEW", "APPROVED")
+
+
+class CutRowOut(BaseModel):
+    key: str
+    label: str
+    level: int
+    isTotal: bool
+    budget: float
+    cut: float
+    revised: float
+
+
+class UnmappedCcGlOut(BaseModel):
+    costCenter: str
+    glAccount: str
+    budget: float
+    cut: float
+
+
+class GaeCutReportOut(BaseModel):
+    fiscalYear: int
+    requestCount: int
+    main: list[CutRowOut]
+    detailed: list[CutRowOut]
+    unmapped: list[UnmappedCcGlOut]
+
+
+def _cut_row(key: str, label: str, level: int, is_total: bool, agg: tuple[float, float]) -> CutRowOut:
+    budget, cut = agg
+    return CutRowOut(key=key, label=label, level=level, isTotal=is_total, budget=budget, cut=cut, revised=budget - cut)
+
+
+def _plus(*aggs: tuple[float, float]) -> tuple[float, float]:
+    return (sum(a[0] for a in aggs), sum(a[1] for a in aggs))
+
+
+@router.get("/gae-budget-cut-report", response_model=GaeCutReportOut)
+def gae_budget_cut_report(
+    fiscalYear: int,
+    user: AuthedUser = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    if not (user.has_role("BUDGET_OFFICER") or user.can("finalization", False)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You don't have access to Budget Finalization & Upload.")
+
+    rows = session.execute(
+        text(
+            """
+            select coalesce(r."costCenter", e."costCenter") as cc, coalesce(r."glAccount", e."glAccount") as gl,
+                   r."proposedAmount", r."budgetCutAmount"
+            from "BudgetRequest" r
+            left join "ExpenseLineItem" e on e.id = r."expenseLineItemId"
+            where r."requestCategory" = 'GAE' and r."fiscalYear" = :fy
+              and r."currentStage"::text in :stages
+            """
+        ).bindparams(bindparam("stages", expanding=True)),
+        {"fy": fiscalYear, "stages": list(FINALIZATION_STAGES)},
+    ).all()
+
+    pairs = {(m.cost_center, m.gl_account): m for m in session.exec(select(GaeCcGlMapping)).all()}
+    by_type: dict[str, tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
+    by_sub: dict[tuple[str, str], tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
+    unmapped: dict[tuple[str, str], tuple[float, float]] = defaultdict(lambda: (0.0, 0.0))
+    for cc, gl, proposed, cut in rows:
+        value = (float(proposed or 0), float(cut or 0))
+        key = (str(cc or ""), str(gl or ""))
+        m = pairs.get(key)
+        if m is None:
+            unmapped[key] = _plus(unmapped[key], value)
+            continue
+        t, sub = _norm(m.type), _norm(m.sub_type)
+        by_type[t] = _plus(by_type[t], value)
+        by_sub[(t, sub)] = _plus(by_sub[(t, sub)], value)
+
+    zero = (0.0, 0.0)
+    main: list[CutRowOut] = []
+    manpower = [by_type.get(norm, zero) for _, norm in MAIN_MANPOWER]
+    for (label, norm), agg in zip(MAIN_MANPOWER, manpower):
+        main.append(_cut_row(norm, label, 1, False, agg))
+    total_manpower = _plus(*manpower)
+    main.append(_cut_row("total-manpower", "Total Manpower", 0, True, total_manpower))
+
+    # Mapped types outside the listed Main Report lines go into Others, so the
+    # totals still add up to every mapped request.
+    listed = {norm for _, norm in MAIN_MANPOWER + MAIN_NON_MANPOWER}
+    extra = _plus(*[agg for t, agg in by_type.items() if t not in listed]) if by_type else zero
+    non_manpower = [_plus(by_type.get(norm, zero), extra) if norm == "others" else by_type.get(norm, zero) for _, norm in MAIN_NON_MANPOWER]
+    for (label, norm), agg in zip(MAIN_NON_MANPOWER, non_manpower):
+        main.append(_cut_row(norm, label, 1, False, agg))
+    total_non_manpower = _plus(*non_manpower)
+    main.append(_cut_row("total-non-manpower", "Total Non-Manpower", 0, True, total_non_manpower))
+
+    unmapped_total = _plus(*unmapped.values()) if unmapped else zero
+    if unmapped:
+        main.append(_cut_row("unmapped", "Not in CC-GL mapping", 1, False, unmapped_total))
+    grand = _plus(total_manpower, total_non_manpower, unmapped_total)
+    main.append(_cut_row("total", "TOTAL", 0, True, grand))
+    pb = by_type.get("pb", zero)
+    main.append(_cut_row("total-without-pb", "TOTAL w/o PB", 0, True, (grand[0] - pb[0], grand[1] - pb[1])))
+
+    detailed: list[CutRowOut] = []
+    for section_label, type_norm, subs in DETAIL_SECTIONS:
+        known = {_norm(s) for s in subs}
+        section = []
+        for sub_label in subs:
+            agg = by_sub.get((type_norm, _norm(sub_label)), zero)
+            section.append(agg)
+            detailed.append(_cut_row(f"{type_norm}:{_norm(sub_label)}", sub_label, 1, False, agg))
+        for (t, s), agg in sorted(by_sub.items()):
+            if t == type_norm and s not in known:
+                section.append(agg)
+                detailed.append(_cut_row(f"{t}:{s}", s or "(no sub type)", 1, False, agg))
+        detailed.append(_cut_row(f"total-{type_norm}", f"Total {section_label}", 0, True, _plus(*section)))
+
+    return GaeCutReportOut(
+        fiscalYear=fiscalYear,
+        requestCount=len(rows),
+        main=main,
+        detailed=detailed,
+        unmapped=[UnmappedCcGlOut(costCenter=cc, glAccount=gl, budget=b, cut=c) for (cc, gl), (b, c) in sorted(unmapped.items())],
+    )

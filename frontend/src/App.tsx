@@ -14,6 +14,7 @@ import { ForecastPage } from "./pages/ForecastPage";
 import { Step5DashboardPage } from "./pages/Step5DashboardPage";
 import { Step5PendingRequestsPage } from "./pages/Step5PendingRequestsPage";
 import { FinalizedBudgetReportPage } from "./pages/FinalizedBudgetReportPage";
+import { GaeBudgetCutReportPage } from "./pages/GaeBudgetCutReportPage";
 import { DashFlowBudgetCheckPage } from "./pages/DashFlowBudgetCheckPage";
 import { AdminConsolePage } from "./pages/admin/AdminConsolePage";
 import { ManpowerDashboardPage } from "./pages/manpower/ManpowerDashboardPage";
@@ -73,6 +74,16 @@ export default function App() {
             <RequireRole role="BUDGET_OFFICER" access={["finalization"]}>
               <RequireFullFinalization>
                 <FinalizedBudgetReportPage />
+              </RequireFullFinalization>
+            </RequireRole>
+          }
+        />
+        <Route
+          path="step5/gae-report"
+          element={
+            <RequireRole role="BUDGET_OFFICER" access={["finalization"]}>
+              <RequireFullFinalization>
+                <GaeBudgetCutReportPage />
               </RequireFullFinalization>
             </RequireRole>
           }

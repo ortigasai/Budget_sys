@@ -282,6 +282,9 @@ function Step5SubMenu({ boardOnly = false }: { boardOnly?: boolean }) {
           <NavLink to="/step5/finalized-budget" className={({ isActive }) => subLinkClass(isActive)}>
             Finalized Budget Report
           </NavLink>
+          <NavLink to="/step5/gae-report" className={({ isActive }) => subLinkClass(isActive)}>
+            GAE Report
+          </NavLink>
         </>
       )}
     </div>
