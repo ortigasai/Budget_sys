@@ -93,8 +93,19 @@ export function isOwnL1Reviewer(r: Pick<ChainRequest, "createdById" | "expenseLi
   return !!r.expenseLineItem?.centralizedReviewerId && r.expenseLineItem.centralizedReviewerId === r.createdById;
 }
 
+/**
+ * The requestor is the person Centralized Head Review would go to - the head
+ * they picked (own-department requests) or the line item's own Centralized
+ * Dept Head (column K). Not when column K is blank (the stage then falls to
+ * the department's Centralized Department Head role, whoever holds it).
+ */
+export function isOwnCentralizedHead(r: Pick<ChainRequest, "createdById" | "centralizedHeadId" | "expenseLineItem">): boolean {
+  const head = r.centralizedHeadId ?? r.expenseLineItem?.centralizedHeadId ?? null;
+  return !!head && head === r.createdById;
+}
+
 /** The ordered stages after DRAFT for this request (the last is always BUDGET_OFFICER_REVIEW - Finalize & Upload). */
-export function chainFor(r: ChainRequest, opts: { keepL1?: boolean } = {}): RequestStage[] {
+export function chainFor(r: ChainRequest, opts: { keepL1?: boolean; keepHead?: boolean } = {}): RequestStage[] {
   const S = RequestStage;
   if (SBU_BATCH_CATEGORIES.includes(r.requestCategory)) {
     return [S.SF_VALIDATION, S.SF_HEAD_REVIEW, S.BUDGET_OFFICER_REVIEW];
@@ -126,7 +137,9 @@ export function chainFor(r: ChainRequest, opts: { keepL1?: boolean } = {}): Requ
   // the requestor themselves - they'd only be forwarding their own request -
   // so it goes straight to the Centralized Department Head.
   if (opts.keepL1 || !isOwnL1Reviewer(r)) chain.push(S.CENTRALIZED_L1_REVIEW);
-  chain.push(S.CENTRALIZED_HEAD_REVIEW);
+  // Likewise no self-approval: skipped when the requestor is the Centralized
+  // Department Head it would go to.
+  if (opts.keepHead || !isOwnCentralizedHead(r)) chain.push(S.CENTRALIZED_HEAD_REVIEW);
   // Departments with a 2nd Centralized Department Head (e.g. Tax, Corporate
   // Finance) review twice: their first head, then the 2nd head.
   if (r.centralizedHead2Review) chain.push(S.CENTRALIZED_HEAD_2_REVIEW);
@@ -137,18 +150,24 @@ export function chainFor(r: ChainRequest, opts: { keepL1?: boolean } = {}): Requ
   return chain;
 }
 
-// A request already sitting at Centralized L1 Review (e.g. reassigned there
-// to someone else before the own-reviewer skip existed) still moves on from
-// it normally, even when its chain would now skip that stage.
+// A request already sitting at Centralized L1 Review or Centralized Head
+// Review (e.g. reassigned there to someone else, or there before the
+// self-approval skips existed) still moves on from it normally, even when its
+// chain would now skip that stage.
+const keepCurrent = (stage: RequestStage) => ({
+  keepL1: stage === RequestStage.CENTRALIZED_L1_REVIEW,
+  keepHead: stage === RequestStage.CENTRALIZED_HEAD_REVIEW,
+});
+
 export function nextStageAfter(r: ChainRequest, stage: RequestStage): RequestStage | null {
-  const chain = chainFor(r, { keepL1: stage === RequestStage.CENTRALIZED_L1_REVIEW });
+  const chain = chainFor(r, keepCurrent(stage));
   const i = chain.indexOf(stage);
   return i >= 0 && i + 1 < chain.length ? chain[i + 1] : null;
 }
 
 /** Previous stage in the chain; null means "back to the requestor" (DRAFT). */
 export function previousStageBefore(r: ChainRequest, stage: RequestStage): RequestStage | null {
-  const chain = chainFor(r, { keepL1: stage === RequestStage.CENTRALIZED_L1_REVIEW });
+  const chain = chainFor(r, keepCurrent(stage));
   const i = chain.indexOf(stage);
   return i > 0 ? chain[i - 1] : null;
 }
