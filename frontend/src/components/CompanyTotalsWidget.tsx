@@ -9,7 +9,7 @@ interface CompanyTotals {
   sbu: { category: string; boardApproved: number | null; approved: number; proposed: number; requestCount: number; available: number }[];
 }
 
-const SBU_CATEGORY_LABELS: Record<string, string> = {
+export const SBU_CATEGORY_LABELS: Record<string, string> = {
   DOE: "Direct Operating Expenses (DOE)",
   COMMISSION: "Commission",
   REVENUE: "Revenue",
@@ -27,6 +27,17 @@ const TONES = {
   amber: "border-amber-200 bg-amber-50 text-amber-800",
   red: "border-red-200 bg-red-50 text-red-700",
 };
+
+// A number in the SBU Budget table that opens the requests behind it; plain
+// text when there are none.
+function DrillLink({ to, show, children }: { to: string; show: boolean; children: string }) {
+  if (!show) return <>{children}</>;
+  return (
+    <Link to={to} className="underline decoration-dotted underline-offset-2 hover:decoration-solid" title="View the requests">
+      {children}
+    </Link>
+  );
+}
 
 function Tile({ label, value, tone, note, link }: { label: string; value: string; tone: keyof typeof TONES; note?: string; link?: { to: string; label: string } }) {
   return (
@@ -123,19 +134,34 @@ export function CompanyTotalsWidget({ fiscalYear }: { fiscalYear: number }) {
                 <th className="px-3 py-2 text-right font-semibold text-emerald-800">Available</th>
                 <th className="px-3 py-2 text-right font-semibold text-amber-800">Proposed (in review)</th>
                 <th className="px-3 py-2 text-right font-semibold"># Requests</th>
+                <th className="px-3 py-2" />
               </tr>
             </thead>
             <tbody>
-              {data.sbu.map((c) => (
+              {data.sbu.map((c) => {
+                const to = `/dashboard/totals/sbu-requests?fiscalYear=${fiscalYear}&category=${c.category}`;
+                return (
                 <tr key={c.category} className="border-t border-slate-100">
                   <td className="px-3 py-2 text-slate-700">{SBU_CATEGORY_LABELS[c.category] ?? c.category}</td>
                   <td className="px-3 py-2 text-right font-semibold tabular-nums text-slate-800">{c.boardApproved === null ? "Not set" : peso(c.boardApproved)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-blue-800">{peso(c.approved + c.proposed)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-blue-800">
+                    <DrillLink to={to} show={c.requestCount > 0}>{peso(c.approved + c.proposed)}</DrillLink>
+                  </td>
                   <td className={`px-3 py-2 text-right font-semibold tabular-nums ${c.available < 0 ? "text-red-700" : "text-emerald-800"}`}>{peso(c.available)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-amber-800">{peso(c.proposed)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-slate-600">{c.requestCount.toLocaleString()}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-amber-800">
+                    <DrillLink to={`${to}&status=review`} show={c.proposed !== 0}>{peso(c.proposed)}</DrillLink>
+                  </td>
+                  <td className="px-3 py-2 text-right tabular-nums text-slate-600">
+                    <DrillLink to={to} show={c.requestCount > 0}>{c.requestCount.toLocaleString()}</DrillLink>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-2 text-right">
+                    <Link to={to} className="text-[11px] font-semibold text-emerald-700 hover:underline">
+                      View Details →
+                    </Link>
+                  </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

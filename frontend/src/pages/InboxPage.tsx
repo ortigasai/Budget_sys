@@ -116,7 +116,8 @@ function MyReturnedRequestsSection() {
 // "Your request was approved" - one entry per approval of the user's own
 // requests, newest first. Opening the Inbox marks them seen (the sidebar's
 // bell count clears), but entries that were new keep their "New" tag until
-// the user leaves the page.
+// the user leaves the page. "×" closes one, "Close all" closes every one
+// listed; they stay closed, and the box disappears when none are left.
 function NotificationsSection() {
   const queryClient = useQueryClient();
   const { data } = useQuery({
@@ -136,8 +137,22 @@ function NotificationsSection() {
         .catch(() => undefined);
     }
   }, [data, seenBefore, queryClient]);
+  const [closeError, setCloseError] = useState(false);
+  // Hidden right away; put back if the server couldn't save it.
+  const close = useMutation({
+    mutationFn: async (target: { id: string; at: string } | { upTo: string }) => (await api.post("/notifications/close", target)).data,
+    onMutate: async (target) => {
+      setCloseError(false);
+      await queryClient.cancelQueries({ queryKey: ["notifications"] });
+      queryClient.setQueryData<InboxNotifications>(["notifications"], (old) =>
+        old ? { ...old, notifications: old.notifications.filter((n) => ("upTo" in target ? n.at > target.upTo : n.id !== target.id)) } : old
+      );
+    },
+    onError: () => setCloseError(true),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+  });
 
-  if (!data) return null;
+  if (!data || data.notifications.length === 0) return null;
   const items = data.notifications;
   const isNew = (n: InboxNotification) => seenBefore === null || (!!seenBefore && n.at > seenBefore);
   const newCount = items.filter(isNew).length;
@@ -149,16 +164,17 @@ function NotificationsSection() {
         <span aria-hidden>🔔</span>
         <h2 className="text-sm font-semibold tracking-wide text-sky-900">Notifications</h2>
         {newCount > 0 && <span className="rounded-full bg-sky-500 px-2 py-0.5 text-[11px] font-bold text-white">{newCount} new</span>}
+        {closeError && <span className="text-xs text-red-700">Could not close. Please try again.</span>}
+        <button type="button" onClick={() => close.mutate({ upTo: items[0].at })} className="ml-auto text-xs font-medium text-sky-800 hover:underline">
+          Close all
+        </button>
       </div>
-      {items.length === 0 ? (
-        <div className="text-sm text-slate-500">No notifications yet. You'll be notified here each time one of your requests is approved.</div>
-      ) : (
-        <ul className="space-y-1.5">
+      <ul className="space-y-1.5">
           {shown.map((n) => (
-            <li key={n.id}>
+            <li key={n.id} className="flex items-start gap-1">
               <Link
                 to={n.link}
-                className={`flex items-start gap-3 rounded-md border px-3 py-2 text-sm hover:bg-white ${isNew(n) ? "border-sky-300 bg-white" : "border-transparent bg-white/60"}`}
+                className={`flex min-w-0 flex-1 items-start gap-3 rounded-md border px-3 py-2 text-sm hover:bg-white ${isNew(n) ? "border-sky-300 bg-white" : "border-transparent bg-white/60"}`}
               >
                 <span aria-hidden className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${n.final ? "bg-emerald-600" : "bg-sky-500"}`}>
                   ✓
@@ -191,10 +207,18 @@ function NotificationsSection() {
                   <span className="whitespace-nowrap text-xs text-slate-400">{new Date(n.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
                 </div>
               </Link>
+              <button
+                type="button"
+                onClick={() => close.mutate({ id: n.id, at: n.at })}
+                className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-lg leading-none text-slate-400 hover:bg-sky-100 hover:text-slate-700"
+                aria-label={`Close notification: ${notificationTitle(n)}`}
+                title="Close"
+              >
+                ×
+              </button>
             </li>
           ))}
-        </ul>
-      )}
+      </ul>
       {items.length > 5 && (
         <button type="button" onClick={() => setShowAll((s) => !s)} className="mt-2 text-xs font-medium text-sky-800 hover:underline">
           {showAll ? "Show fewer" : `Show all ${items.length}`}

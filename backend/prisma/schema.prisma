@@ -290,6 +290,10 @@ model User {
   // Inbox notifications ("your request was approved") newer than this are
   // shown as new. Null = never opened the Inbox since notifications began.
   notificationsSeenAt DateTime?
+  // "Close all" hides every notification up to this time; closing a single
+  // one adds its "<id>@<time>" key here (see routes/notifications.ts).
+  notificationsClearedAt   DateTime?
+  dismissedNotificationIds String[]  @default([])
 
   roleAssignments        RoleAssignment[] @relation("AssignedUser")
   sbuRoleAssignments     SbuRoleAssignment[] @relation("SbuAssignedUser")
@@ -730,10 +734,12 @@ model BudgetRequest {
   // A human-readable reference, every category - "TCK-YY-Num", same counter
   // mechanism as the Budget Code (see lib/budgetCode.ts's nextTicketNumber).
   // Nullable only because requests created before this field existed have
-  // none; every request created from here on gets one. Not unique: every line
-  // of one SBU template upload (DOE, Commission, Cost of Sales, D&A, Interest)
-  // shares the upload's single Ticket #.
+  // none; every request created from here on gets one. Not unique: every row
+  // of one template upload (any category) shares the upload's single Ticket #.
   ticketNumber          String?
+  // The number the request had before its upload was put under one Ticket #
+  // (migration 20261216100000). Null when it never changed.
+  previousTicketNumber  String?
   departmentId          String
   department            Department    @relation(fields: [departmentId], references: [id])
   fiscalYear            Int

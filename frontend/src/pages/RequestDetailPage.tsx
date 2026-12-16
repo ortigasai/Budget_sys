@@ -166,7 +166,12 @@ export function RequestDetailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold tracking-tight text-slate-800">{line.name}</h1>
-          {request.ticketNumber && <div className="text-xs font-medium text-slate-500">Ticket #{request.ticketNumber}</div>}
+          {request.ticketNumber && (
+            <div className="text-xs font-medium text-slate-500">
+              Ticket #{request.ticketNumber}
+              {request.previousTicketNumber && <span className="font-normal text-slate-400"> (previously #{request.previousTicketNumber})</span>}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <StatusBadge stage={request.currentStage} />

@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { z } from "zod";
 import { HeadcountRequestStage, RequestCategory, RequestStage } from "@prisma/client";
 import { prisma } from "../prisma";
 import { asyncHandler } from "../asyncHandler";
@@ -12,6 +13,11 @@ import { requireAuth } from "../middleware/auth";
 export const notificationsRouter = Router();
 
 const MAX_NOTIFICATIONS = 300;
+const MAX_DISMISSED = 2000;
+
+// What a closed notification is remembered by. The time is part of it so a
+// later approval of the same batch at the same stage shows up again.
+const dismissKey = (n: { id: string; at: string }) => `${n.id}@${n.at}`;
 
 // SBU template uploads are approved as one batch (one record per line), so
 // they become one notification per batch approval instead of one per line.
@@ -48,7 +54,7 @@ notificationsRouter.get(
   asyncHandler(async (req, res) => {
     const me = req.user!.id;
     const [user, decisions, headcountDecisions] = await Promise.all([
-      prisma.user.findUnique({ where: { id: me }, select: { notificationsSeenAt: true } }),
+      prisma.user.findUnique({ where: { id: me }, select: { notificationsSeenAt: true, notificationsClearedAt: true, dismissedNotificationIds: true } }),
       prisma.reviewDecision.findMany({
         where: { decision: "APPROVE", decidedById: { not: me }, budgetRequest: { createdById: me } },
         orderBy: { timestamp: "desc" },
@@ -168,7 +174,10 @@ notificationsRouter.get(
     }
 
     out.sort((a, b) => b.at.localeCompare(a.at));
-    const notifications = out.slice(0, MAX_NOTIFICATIONS);
+    // Leave out the ones the user has closed.
+    const clearedAt = user?.notificationsClearedAt?.toISOString() ?? null;
+    const dismissed = new Set(user?.dismissedNotificationIds ?? []);
+    const notifications = out.filter((n) => !(clearedAt && n.at <= clearedAt) && !dismissed.has(dismissKey(n))).slice(0, MAX_NOTIFICATIONS);
     const seenAt = user?.notificationsSeenAt?.toISOString() ?? null;
     res.json({
       notifications,
@@ -186,5 +195,33 @@ notificationsRouter.post(
     const seenAt = new Date();
     await prisma.user.update({ where: { id: req.user!.id }, data: { notificationsSeenAt: seenAt } });
     res.json({ seenAt: seenAt.toISOString() });
+  })
+);
+
+// Close one notification ({ id, at }) or every one up to a time ({ upTo } -
+// the newest one on screen, so an approval that came in after the page
+// loaded isn't closed unseen). Only hides them; the approvals themselves stay
+// on the request and in Review History.
+notificationsRouter.post(
+  "/close",
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const body = z.union([z.object({ id: z.string().min(1).max(300), at: z.string().datetime() }), z.object({ upTo: z.string().datetime() })]).parse(req.body);
+    const me = req.user!.id;
+    if ("upTo" in body) {
+      const upTo = new Date(Math.min(new Date(body.upTo).getTime(), Date.now()));
+      const current = await prisma.user.findUniqueOrThrow({ where: { id: me }, select: { notificationsClearedAt: true } });
+      // Never move backwards (e.g. from an old, still-open tab).
+      if (!current.notificationsClearedAt || upTo > current.notificationsClearedAt) {
+        await prisma.user.update({ where: { id: me }, data: { notificationsClearedAt: upTo } });
+      }
+    } else {
+      const { dismissedNotificationIds } = await prisma.user.findUniqueOrThrow({ where: { id: me }, select: { dismissedNotificationIds: true } });
+      const key = dismissKey(body);
+      if (!dismissedNotificationIds.includes(key)) {
+        await prisma.user.update({ where: { id: me }, data: { dismissedNotificationIds: [...dismissedNotificationIds, key].slice(-MAX_DISMISSED) } });
+      }
+    }
+    res.json({ ok: true });
   })
 );

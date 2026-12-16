@@ -547,6 +547,8 @@ export interface BudgetRequest {
   // backend/src/lib/budgetCode.ts's nextTicketNumber). Null only for requests
   // created before this field existed.
   ticketNumber: string | null;
+  // Its number before its upload was put under one Ticket #, if it changed.
+  previousTicketNumber?: string | null;
   // GET /budget-requests/:id only: other open requests from the same
   // department + fiscal year for the same line item (or NPC project + SBU) -
   // shown as a "possible duplicate" warning (backend lib/duplicateRequests.ts).

@@ -9,6 +9,7 @@ import { getFiscalCycle } from "../lib/fiscalCycle";
 import { CORE_CENTRALIZED_DEPARTMENT_NAMES } from "../lib/coreDepartments";
 import { NPC_UNCOUNTED_STAGES } from "../services/boardCheckReport";
 import { NPC_SBU_OPTIONS } from "../lib/npcSbu";
+import { fetchCcGlOptions } from "../lib/pyBackendClient";
 
 export const dashboardRouter = Router();
 
@@ -21,6 +22,18 @@ const SBU_TOTALS_CATEGORIES: RequestCategory[] = [
   RequestCategory.DEPRECIATION_AMORTIZATION,
   RequestCategory.INTEREST_EXPENSE,
 ];
+
+// A category's latest Board-Approved figure per SBU ("" when it was set
+// without one). history must be newest first.
+function latestBoardApprovedPerSbu(history: { requestCategory: RequestCategory | null; sbu: string | null; amount: number }[], category: RequestCategory) {
+  const latest = new Map<string, number>();
+  for (const h of history) {
+    if (h.requestCategory !== category) continue;
+    const k = h.sbu ?? "";
+    if (!latest.has(k)) latest.set(k, h.amount);
+  }
+  return latest;
+}
 
 dashboardRouter.use(requireAuth);
 
@@ -66,12 +79,7 @@ dashboardRouter.get(
       select: { requestCategory: true, proposedAmount: true, budgetCutAmount: true, currentStage: true },
     });
     const sbu = SBU_TOTALS_CATEGORIES.map((category) => {
-      const latestPerSbu = new Map<string, number>();
-      for (const h of history) {
-        if (h.requestCategory !== category) continue;
-        const k = h.sbu ?? "";
-        if (!latestPerSbu.has(k)) latestPerSbu.set(k, h.amount);
-      }
+      const latestPerSbu = latestBoardApprovedPerSbu(history, category);
       const boardApproved = latestPerSbu.size ? [...latestPerSbu.values()].reduce((s, v) => s + v, 0) : null;
       const rows = sbuRequests.filter((r) => r.requestCategory === category);
       const net = (list: typeof rows) => list.reduce((s, r) => s + r.proposedAmount - r.budgetCutAmount, 0);
@@ -150,6 +158,66 @@ dashboardRouter.get(
     const fiscalYear = Number(req.query.fiscalYear ?? targetCalendarYear);
     const category = parseTotalsCategory(req.query.category);
     res.json({ fiscalYear, category, groups: await totalPortalRequestGroups(fiscalYear, category) });
+  })
+);
+
+// The request lines behind one row of the Home page's SBU Budget table
+// (?category=DOE|COMMISSION|...), counted exactly the way /totals counts them,
+// plus each SBU's Board-Approved figure for that category.
+dashboardRouter.get(
+  "/totals/sbu-requests",
+  requireRoleOrAccess([RoleType.BUDGET_OFFICER], "finalization"),
+  asyncHandler(async (req, res) => {
+    const category = SBU_TOTALS_CATEGORIES.find((c) => c === req.query.category);
+    if (!category) {
+      res.status(400).json({ error: "Unknown SBU Budget category." });
+      return;
+    }
+    const { targetCalendarYear } = await getFiscalCycle();
+    const fiscalYear = Number(req.query.fiscalYear ?? targetCalendarYear);
+    const [history, requests, { costCenters, glAccounts }] = await Promise.all([
+      prisma.boardApprovedBudget.findMany({ where: { fiscalYear, requestCategory: category }, orderBy: { setAt: "desc" } }),
+      prisma.budgetRequest.findMany({
+        where: { requestCategory: category, fiscalYear, currentStage: { notIn: NPC_UNCOUNTED_STAGES } },
+        select: {
+          id: true,
+          ticketNumber: true,
+          budgetCode: true,
+          sbu: true,
+          costCenter: true,
+          glAccount: true,
+          proposedAmount: true,
+          budgetCutAmount: true,
+          currentStage: true,
+          createdAt: true,
+          createdBy: { select: { name: true } },
+          expenseLineItem: { select: { name: true, costCenter: true, glAccount: true } },
+        },
+        orderBy: [{ sbu: "asc" }, { createdAt: "desc" }, { budgetCode: "asc" }],
+      }),
+      // Names only - if the master list can't be read, the codes still show.
+      fetchCcGlOptions().catch(() => ({ costCenters: [], glAccounts: [] }) as Awaited<ReturnType<typeof fetchCcGlOptions>>),
+    ]);
+    const ccName = new Map(costCenters.map((c) => [c.code, c.name]));
+    const glName = new Map(glAccounts.map((g) => [g.code, g.name]));
+    res.json({
+      fiscalYear,
+      category,
+      boardApproved: [...latestBoardApprovedPerSbu(history, category)].map(([sbu, amount]) => ({ sbu: sbu || null, amount })),
+      requests: requests.map(({ createdBy, expenseLineItem, ...r }) => {
+        const costCenter = r.costCenter || expenseLineItem?.costCenter || null;
+        const glAccount = r.glAccount || expenseLineItem?.glAccount || null;
+        return {
+          ...r,
+          costCenter,
+          glAccount,
+          costCenterName: costCenter ? ccName.get(costCenter) ?? null : null,
+          glAccountName: glAccount ? glName.get(glAccount) ?? null : null,
+          lineItem: expenseLineItem?.name ?? null,
+          requestedBy: createdBy.name,
+        };
+      }),
+    });
   })
 );
 
