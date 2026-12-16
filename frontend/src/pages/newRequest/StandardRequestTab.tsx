@@ -597,100 +597,88 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
             )}
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <SectionLabel>Monthly Spend Grid (Jan–Dec)</SectionLabel>
-              {!isFormulaLocked && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMonthlyAmounts(Array(12).fill(0));
-                    setFillAllValue("");
-                  }}
-                  className="text-xs font-medium text-slate-500 hover:text-red-600 hover:underline"
-                >
-                  Clear all
-                </button>
-              )}
+          {/* The inputs a formula-driven grid is computed from sit directly above
+              it. They used to be in the right-hand column under the sticky
+              Quick Guide, which covered them as soon as the page scrolled. */}
+          {selectedItem && usesHeadcountTable && rateField && (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+              <SectionLabel>Additional Fields</SectionLabel>
+              <div className="text-xs text-slate-500">
+                Enter the Headcount, {rateField.label} and the month it starts. The Monthly Spend Grid below is computed from these. Use "+ Add row" for another group with a different rate or start month.
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-left text-xs tracking-wide text-slate-500">
+                    <tr>
+                      <th className="py-1 pr-2">Headcount</th>
+                      <th className="py-1 pr-2">{rateField.label}</th>
+                      <th className="py-1 pr-2">Month Start</th>
+                      <th className="py-1" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {headcountRows.map((row, i) => (
+                      <tr key={i} className="border-t border-slate-100">
+                        <td className="py-1 pr-2">
+                          <input
+                            type="number"
+                            min={0}
+                            className="w-24 rounded border border-slate-300 px-2 py-1"
+                            value={row.headcount}
+                            onChange={(e) => {
+                              const next = [...headcountRows];
+                              next[i] = { ...next[i], headcount: e.target.value };
+                              setHeadcountRows(next);
+                            }}
+                          />
+                        </td>
+                        <td className="py-1 pr-2">
+                          <input
+                            type="number"
+                            min={0}
+                            className="w-32 rounded border border-slate-300 px-2 py-1"
+                            value={row.rate}
+                            onChange={(e) => {
+                              const next = [...headcountRows];
+                              next[i] = { ...next[i], rate: e.target.value };
+                              setHeadcountRows(next);
+                            }}
+                          />
+                        </td>
+                        <td className="py-1 pr-2">
+                          <select
+                            className="rounded border border-slate-300 px-2 py-1"
+                            value={row.monthStart}
+                            onChange={(e) => {
+                              const next = [...headcountRows];
+                              next[i] = { ...next[i], monthStart: e.target.value };
+                              setHeadcountRows(next);
+                            }}
+                          >
+                            {MONTHS.map((m, mi) => (
+                              <option key={m} value={mi + 1}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-1">
+                          {headcountRows.length > 1 && (
+                            <button type="button" onClick={() => setHeadcountRows(headcountRows.filter((_, ri) => ri !== i))} className="text-xs text-red-600 hover:underline">
+                              Remove
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <button type="button" onClick={() => setHeadcountRows([...headcountRows, EMPTY_HEADCOUNT_ROW])} className="rounded border border-slate-300 px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">
+                + Add row
+              </button>
             </div>
-            {isFormulaLocked ? (
-              <div className="mb-2 text-xs text-slate-500">Computed automatically from the Additional Fields on the right and can't be edited directly.</div>
-            ) : (
-              <>
-                <div className="mb-2 text-xs text-slate-500">Tip: paste a row of 12 values copied from Excel or Word into any box below to fill Jan–Dec in one go.</div>
-                <div className="mb-3 flex items-center gap-2">
-                  <label className="text-xs font-medium text-slate-500">Apply one amount to all months:</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0"
-                    className="w-32 rounded border border-slate-300 px-2 py-1 text-sm"
-                    value={fillAllFocused || fillAllValue === "" ? fillAllValue : Number(fillAllValue).toLocaleString()}
-                    onFocus={() => setFillAllFocused(true)}
-                    onBlur={() => setFillAllFocused(false)}
-                    onChange={(e) => {
-                      const raw = e.target.value.replace(/[₱,\s]/g, "");
-                      if (raw === "" || /^\d*\.?\d*$/.test(raw)) setFillAllValue(raw);
-                    }}
-                    onPaste={(e) => {
-                      const values = parseGridPaste(e.clipboardData.getData("text"));
-                      if (values.length === 0) return; // let the browser handle it normally
-                      e.preventDefault();
-                      setFillAllValue(String(values[0]));
-                      setFillAllFocused(false);
-                    }}
-                  />
-                  <button type="button" onClick={() => setMonthlyAmounts(Array(12).fill(Number(fillAllValue) || 0))} disabled={!fillAllValue} className="rounded border border-emerald-600 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50">
-                    Fill all months
-                  </button>
-                </div>
-              </>
-            )}
-            <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-              {MONTHS.map((m, i) => (
-                <div key={m}>
-                  <label className="block text-xs text-slate-500">{m}</label>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    readOnly={isFormulaLocked}
-                    className={`w-full rounded border border-slate-300 px-2 py-1 text-sm ${isFormulaLocked ? "bg-slate-100 text-slate-600" : ""}`}
-                    value={editingMonth?.index === i ? editingMonth.value : monthlyAmounts[i].toLocaleString()}
-                    onFocus={() => {
-                      if (isFormulaLocked) return;
-                      setEditingMonth({ index: i, value: monthlyAmounts[i] === 0 ? "" : String(monthlyAmounts[i]) });
-                    }}
-                    onBlur={() => setEditingMonth(null)}
-                    onChange={(e) => {
-                      if (isFormulaLocked) return;
-                      const raw = e.target.value.replace(/,/g, "");
-                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                      setEditingMonth({ index: i, value: raw });
-                      const next = [...monthlyAmounts];
-                      next[i] = raw === "" ? 0 : Number(raw);
-                      setMonthlyAmounts(next);
-                    }}
-                    onPaste={(e) => {
-                      if (isFormulaLocked) return;
-                      const values = parseGridPaste(e.clipboardData.getData("text"));
-                      if (values.length <= 1) return; // let the browser handle a single-value paste normally
-                      e.preventDefault();
-                      const next = [...monthlyAmounts];
-                      for (let j = 0; j < values.length && i + j < 12; j++) next[i + j] = values[j];
-                      setMonthlyAmounts(next);
-                      setEditingMonth(null);
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm">
-              <span className="font-medium text-emerald-800">{FISCAL_YEAR} Proposed Amount:</span>
-              {""}
-              <span className="font-bold text-emerald-800">{proposedAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
-              {needsAttachment && <span className="ml-2 text-amber-700">(exceeds {docThreshold!.amount.toLocaleString(undefined, { maximumFractionDigits: 0 })} — attachment will be required)</span>}
-            </div>
-          </div>
+          )}
 
           {selectedItem && !usesHeadcountTable && selectedItem.extraFieldsConfig.length > 0 && (
             <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
@@ -776,6 +764,101 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
           )}
 
           <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <SectionLabel>Monthly Spend Grid (Jan–Dec)</SectionLabel>
+              {!isFormulaLocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMonthlyAmounts(Array(12).fill(0));
+                    setFillAllValue("");
+                  }}
+                  className="text-xs font-medium text-slate-500 hover:text-red-600 hover:underline"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+            {isFormulaLocked ? (
+              <div className="mb-2 text-xs text-slate-500">Computed automatically from the Additional Fields above and can't be edited directly.</div>
+            ) : (
+              <>
+                <div className="mb-2 text-xs text-slate-500">Tip: paste a row of 12 values copied from Excel or Word into any box below to fill Jan–Dec in one go.</div>
+                <div className="mb-3 flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-500">Apply one amount to all months:</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0"
+                    className="w-32 rounded border border-slate-300 px-2 py-1 text-sm"
+                    value={fillAllFocused || fillAllValue === "" ? fillAllValue : Number(fillAllValue).toLocaleString()}
+                    onFocus={() => setFillAllFocused(true)}
+                    onBlur={() => setFillAllFocused(false)}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/[₱,\s]/g, "");
+                      if (raw === "" || /^\d*\.?\d*$/.test(raw)) setFillAllValue(raw);
+                    }}
+                    onPaste={(e) => {
+                      const values = parseGridPaste(e.clipboardData.getData("text"));
+                      if (values.length === 0) return; // let the browser handle it normally
+                      e.preventDefault();
+                      setFillAllValue(String(values[0]));
+                      setFillAllFocused(false);
+                    }}
+                  />
+                  <button type="button" onClick={() => setMonthlyAmounts(Array(12).fill(Number(fillAllValue) || 0))} disabled={!fillAllValue} className="rounded border border-emerald-600 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50">
+                    Fill all months
+                  </button>
+                </div>
+              </>
+            )}
+            <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+              {MONTHS.map((m, i) => (
+                <div key={m}>
+                  <label className="block text-xs text-slate-500">{m}</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    readOnly={isFormulaLocked}
+                    className={`w-full rounded border border-slate-300 px-2 py-1 text-sm ${isFormulaLocked ? "bg-slate-100 text-slate-600" : ""}`}
+                    value={editingMonth?.index === i ? editingMonth.value : monthlyAmounts[i].toLocaleString()}
+                    onFocus={() => {
+                      if (isFormulaLocked) return;
+                      setEditingMonth({ index: i, value: monthlyAmounts[i] === 0 ? "" : String(monthlyAmounts[i]) });
+                    }}
+                    onBlur={() => setEditingMonth(null)}
+                    onChange={(e) => {
+                      if (isFormulaLocked) return;
+                      const raw = e.target.value.replace(/,/g, "");
+                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
+                      setEditingMonth({ index: i, value: raw });
+                      const next = [...monthlyAmounts];
+                      next[i] = raw === "" ? 0 : Number(raw);
+                      setMonthlyAmounts(next);
+                    }}
+                    onPaste={(e) => {
+                      if (isFormulaLocked) return;
+                      const values = parseGridPaste(e.clipboardData.getData("text"));
+                      if (values.length <= 1) return; // let the browser handle a single-value paste normally
+                      e.preventDefault();
+                      const next = [...monthlyAmounts];
+                      for (let j = 0; j < values.length && i + j < 12; j++) next[i + j] = values[j];
+                      setMonthlyAmounts(next);
+                      setEditingMonth(null);
+                    }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm">
+              <span className="font-medium text-emerald-800">{FISCAL_YEAR} Proposed Amount:</span>
+              {""}
+              <span className="font-bold text-emerald-800">{proposedAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+              {needsAttachment && <span className="ml-2 text-amber-700">(exceeds {docThreshold!.amount.toLocaleString(undefined, { maximumFractionDigits: 0 })} — attachment will be required)</span>}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
             <SectionLabel>Business Justification</SectionLabel>
             <textarea className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm" rows={3} value={businessJustification} onChange={(e) => setBusinessJustification(e.target.value)} />
           </div>
@@ -802,8 +885,8 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
             <SectionLabel>Quick Guide</SectionLabel>
             <ol className="list-decimal space-y-1.5 pl-5 text-xs text-slate-700">
               <li>Choose an Expense Category, then an Expense Line Item. Tick "This expense isn't in the standard list" for anything custom.</li>
-              <li>Enter the amount for each month, or use "Fill all months" to apply one amount to all twelve.</li>
               <li>Fill in any Additional Fields marked as required.</li>
+              <li>Enter the amount for each month, or use "Fill all months" to apply one amount to all twelve. If the line item has a spend grid computation, the months are filled in from the Additional Fields.</li>
               <li>Pick the Department Head / Approver and write a Business Justification.</li>
               <li>Save Draft to keep working on it later, then submit it for approval.</li>
               <li>If the amount is over the threshold shown under Proposed Amount, attach the supporting document before submitting.</li>
@@ -812,82 +895,6 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
               <span className="font-medium text-emerald-800">Bulk upload:</span> download the template - it already lists your department's line items. Fill in amounts for the ones you need, then upload it. Each filled-in row is saved as a Draft and listed here. Then, in My Requests, select them, pick the Department Head / Approver once and submit. Rows left blank are skipped; any rejected rows are listed here with the reason.
             </div>
           </div>
-          {selectedItem && usesHeadcountTable && rateField && (
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-              <SectionLabel>Headcount &amp; Rate</SectionLabel>
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="text-left text-xs tracking-wide text-slate-500">
-                    <tr>
-                      <th className="py-1 pr-2">Headcount</th>
-                      <th className="py-1 pr-2">{rateField.label}</th>
-                      <th className="py-1 pr-2">Month Start</th>
-                      <th className="py-1" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {headcountRows.map((row, i) => (
-                      <tr key={i} className="border-t border-slate-100">
-                        <td className="py-1 pr-2">
-                          <input
-                            type="number"
-                            min={0}
-                            className="w-24 rounded border border-slate-300 px-2 py-1"
-                            value={row.headcount}
-                            onChange={(e) => {
-                              const next = [...headcountRows];
-                              next[i] = { ...next[i], headcount: e.target.value };
-                              setHeadcountRows(next);
-                            }}
-                          />
-                        </td>
-                        <td className="py-1 pr-2">
-                          <input
-                            type="number"
-                            min={0}
-                            className="w-32 rounded border border-slate-300 px-2 py-1"
-                            value={row.rate}
-                            onChange={(e) => {
-                              const next = [...headcountRows];
-                              next[i] = { ...next[i], rate: e.target.value };
-                              setHeadcountRows(next);
-                            }}
-                          />
-                        </td>
-                        <td className="py-1 pr-2">
-                          <select
-                            className="rounded border border-slate-300 px-2 py-1"
-                            value={row.monthStart}
-                            onChange={(e) => {
-                              const next = [...headcountRows];
-                              next[i] = { ...next[i], monthStart: e.target.value };
-                              setHeadcountRows(next);
-                            }}
-                          >
-                            {MONTHS.map((m, mi) => (
-                              <option key={m} value={mi + 1}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="py-1">
-                          {headcountRows.length > 1 && (
-                            <button type="button" onClick={() => setHeadcountRows(headcountRows.filter((_, ri) => ri !== i))} className="text-xs text-red-600 hover:underline">
-                              Remove
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <button type="button" onClick={() => setHeadcountRows([...headcountRows, EMPTY_HEADCOUNT_ROW])} className="rounded border border-slate-300 px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50">
-                + Add row
-              </button>
-            </div>
-          )}
         </div>
       </div>
 
