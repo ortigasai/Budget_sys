@@ -284,6 +284,10 @@ export interface ExpenseLineItem {
   // GAE's pre-computed "CD-YY-Num" Budget Code, imported from the catalog
   // file. Null for legacy/custom rows without one yet.
   budgetCode: string | null;
+  // The line item's own Centralized Dept Requestor/Reviewer and Head
+  // (workbook columns J and K).
+  centralizedReviewerId?: string | null;
+  centralizedHeadId?: string | null;
 }
 
 export interface Attachment {

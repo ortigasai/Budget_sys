@@ -152,6 +152,10 @@ export function RequestDetailPage() {
     request.requestCategory === "GAE" &&
     !goesToBudgetOfficerOnly &&
     currentUser?.roles.some((r) => (r.roleType === "CENTRALIZED_BUDGET_PREPARER" || r.roleType === "CENTRALIZED_FIRST_LEVEL_REVIEWER") && r.department?.id === request.expenseLineItem!.ownerDepartmentId);
+  // No head to pick when Centralized Head Review is skipped: they are the line
+  // item's own head, or its Requestor/Reviewer and Head are the same person.
+  const itemHeadId = request.expenseLineItem?.centralizedHeadId;
+  const noHeadToPick = !!ownDeptInitiated && !!itemHeadId && (itemHeadId === currentUser?.id || itemHeadId === request.expenseLineItem?.centralizedReviewerId);
   const line = requestLineDisplay(request);
 
   return (
@@ -191,7 +195,7 @@ export function RequestDetailPage() {
       {canSubmit &&
         (request.requestCategory === "GAE" || request.requestCategory === "NPC") &&
         !goesToBudgetOfficerOnly &&
-        ((ownDeptInitiated && !request.centralizedHeadId) || (!ownDeptInitiated && !request.departmentHeadId)) && (
+        ((ownDeptInitiated && !noHeadToPick && !request.centralizedHeadId) || (!ownDeptInitiated && !request.departmentHeadId)) && (
           <div className="grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2">
             {ownDeptInitiated
               ? !request.centralizedHeadId && <ApproverPicker label="Centralized Department Head" value={pickCentralizedHead} onChange={setPickCentralizedHead} />

@@ -196,6 +196,11 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
     requestCategory === "GAE" &&
     !!selectedItem &&
     !!currentUser?.roles.some((r) => (r.roleType === "CENTRALIZED_BUDGET_PREPARER" || r.roleType === "CENTRALIZED_FIRST_LEVEL_REVIEWER") && r.department?.id === selectedItem.ownerDepartmentId);
+  // ...unless Centralized Head Review is skipped - they are this line item's
+  // own head, or its Requestor/Reviewer and Head are the same person. Then
+  // there's no one to pick (see approvalChain.ts's chainFor).
+  const isOwnHead = ownDeptInitiated && !!currentUser && selectedItem?.centralizedHeadId === currentUser.id;
+  const noHeadToPick = isOwnHead || (ownDeptInitiated && !!selectedItem?.centralizedReviewerId && selectedItem.centralizedReviewerId === selectedItem.centralizedHeadId);
   const proposedAmount = monthlyAmounts.reduce((a, b) => a + b, 0);
   const needsAttachment = docThreshold && proposedAmount > docThreshold.amount;
 
@@ -403,7 +408,7 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
 
         {/* The approver wasn't picked before Save Draft - pick it here
             instead of having Submit fail. */}
-        {ownDeptInitiated && !created.centralizedHeadId && (
+        {ownDeptInitiated && !noHeadToPick && !created.centralizedHeadId && (
           <div className="max-w-md">
             <ApproverPicker label="Centralized Department Head" value={centralizedHeadId} onChange={setCentralizedHeadId} />
           </div>
@@ -865,7 +870,15 @@ export function StandardRequestTab({ requestCategory, subtitle }: { requestCateg
 
           <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
             <SectionLabel>Approval</SectionLabel>
-            {ownDeptInitiated ? (
+            {isOwnHead ? (
+              <div className="text-sm text-slate-500">
+                You are this line item's own Centralized Department Head, so there's no approver to pick - it goes straight to the next reviewer when you submit.
+              </div>
+            ) : noHeadToPick ? (
+              <div className="text-sm text-slate-500">
+                This line item's Centralized Department Requestor/Reviewer is also its Head, so there's no approver to pick - it goes to them for a single review when you submit.
+              </div>
+            ) : ownDeptInitiated ? (
               <div className="space-y-2">
                 <div className="text-sm text-slate-500">This is your own centralized department's expense, so there's no Department Head to pick - instead, assign it directly to your Centralized Department Head.</div>
                 <div className="max-w-md">

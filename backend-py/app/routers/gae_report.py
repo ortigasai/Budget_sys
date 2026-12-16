@@ -15,16 +15,17 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import bindparam, text
 from sqlmodel import Session, select
 
 from ..auth import AuthedUser, get_current_user
 from ..db import get_session
 from ..models_phase1 import FiscalCycleConfig, HistoricalActuals
-from ..models_phase4 import ReportAccessGrant
+from ..models_phase4 import GaeReportBudgetCut, ReportAccessGrant
 from ..models_sap_raw import GaeCcGlMapping, SapFbl3nRaw, SapGaePastActualRaw, SapKssbV2Raw
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -293,7 +294,9 @@ def gae_report(
 # Budget Finalization & Upload's GAE Report: the same Main/Detailed rows, built
 # from the year's GAE requests that reached the Budget Officer (pending review
 # or finalized) - Budget is what was requested, Budget Cut is the Budget
-# Officer's cut on those requests, Revised Budget is Budget less the cut.
+# Officer's cut on those requests, Additional Budget Cut is typed on the report
+# line itself (gae_report_budget_cut, report-level only), and Revised Budget is
+# Budget less both cuts.
 # Actual and Forecast are the current year's (the year before the budget year),
 # from the same sources and CC-GL mapping as the Reports page's GAE Report:
 # Actual = year-to-date actuals, Forecast = actuals for closed months plus the
@@ -314,6 +317,13 @@ class CutRowOut(BaseModel):
     isTotal: bool
     budget: float
     cut: float
+    # Typed on this report; a Main line's is the sum of its Detailed lines' when
+    # they were entered there instead.
+    additionalCut: float = 0.0
+    # Can an Additional Budget Cut be typed on this line (by a Budget Officer)?
+    editable: bool = False
+    # Where it was entered when not here: "main" or "detailed".
+    enteredIn: str | None = None
     revised: float
     actual: float
     forecast: float
@@ -333,6 +343,8 @@ class GaeCutReportOut(BaseModel):
     comparisonYear: int
     asOfMonth: int
     requestCount: int
+    # Budget Officers type the Additional Budget Cuts; others only see them.
+    canEdit: bool
     main: list[CutRowOut]
     detailed: list[CutRowOut]
     unmapped: list[UnmappedCcGlOut]
@@ -347,6 +359,56 @@ def _plus(*aggs: Agg) -> Agg:
     return tuple(sum(a[i] for a in aggs) for i in range(4))  # type: ignore[return-value]
 
 
+def _apply_additional_cuts(main: list[CutRowOut], detailed: list[CutRowOut], saved: dict[str, float]) -> None:
+    """Puts the saved Additional Budget Cuts on the rows and their totals.
+
+    A line that the Detailed Report breaks down (Salaries, Others, ...) can be
+    cut either as a whole on the Main Report or per line on the Detailed
+    Report, not both - so the two tables always show the same totals.
+    """
+    detail_total: dict[str, float] = defaultdict(float)
+    for row in detailed:
+        if not row.isTotal:
+            detail_total[row.key.split(":", 1)[0]] += saved.get(row.key, 0.0)
+
+    def settle(row: CutRowOut, amount: float) -> None:
+        row.additionalCut = amount
+        row.revised = row.budget - row.cut - amount
+
+    def has_budget(row: CutRowOut) -> bool:
+        # Nothing to cut on a line with no budget, unless a cut is already there to clear.
+        return row.budget - row.cut > 0.005 or row.additionalCut > 0
+
+    by_key = {row.key: row for row in main}
+    for row in main:
+        if row.isTotal:
+            continue
+        from_detail = detail_total.get(row.key, 0.0)
+        settle(row, saved.get(row.key, 0.0) + from_detail)
+        row.enteredIn = "detailed" if from_detail else None
+        row.editable = row.key != "unmapped" and not from_detail and has_budget(row)
+
+    def total_of(keys: list[str]) -> float:
+        return sum(by_key[k].additionalCut for k in keys if k in by_key)
+
+    manpower = total_of([norm for _, norm in MAIN_MANPOWER])
+    non_manpower = total_of([norm for _, norm in MAIN_NON_MANPOWER])
+    settle(by_key["total-manpower"], manpower)
+    settle(by_key["total-non-manpower"], non_manpower)
+    settle(by_key["total"], manpower + non_manpower)
+    settle(by_key["total-without-pb"], manpower + non_manpower - by_key["pb"].additionalCut)
+
+    for row in detailed:
+        section = row.key[len("total-"):] if row.isTotal else row.key.split(":", 1)[0]
+        on_main = saved.get(section, 0.0)
+        if row.isTotal:
+            settle(row, on_main + detail_total.get(section, 0.0))
+        else:
+            settle(row, saved.get(row.key, 0.0))
+            row.editable = not on_main and has_budget(row)
+        row.enteredIn = "main" if on_main else None
+
+
 @router.get("/gae-budget-cut-report", response_model=GaeCutReportOut)
 def gae_budget_cut_report(
     fiscalYear: int,
@@ -355,7 +417,56 @@ def gae_budget_cut_report(
 ):
     if not (user.has_role("BUDGET_OFFICER") or user.can("finalization", False)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You don't have access to Budget Finalization & Upload.")
+    return _build_cut_report(session, fiscalYear, user.has_role("BUDGET_OFFICER"))
 
+
+class AdditionalCutIn(BaseModel):
+    fiscalYear: int
+    rowKey: str
+    amount: float = Field(ge=0, allow_inf_nan=False)
+
+
+@router.post("/gae-budget-cut-report/additional-cut", response_model=GaeCutReportOut)
+def set_additional_cut(
+    payload: AdditionalCutIn,
+    user: AuthedUser = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """Saves one line's Additional Budget Cut (0 clears it) and returns the updated report."""
+    if not user.has_role("BUDGET_OFFICER"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the Budget Officer can enter an Additional Budget Cut.")
+    report = _build_cut_report(session, payload.fiscalYear, True)
+    row = next((r for r in report.main + report.detailed if r.key == payload.rowKey and not r.isTotal), None)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That report line no longer exists. Refresh the page.")
+    amount = round(payload.amount, 2)
+    if not row.editable:
+        if row.enteredIn:
+            other = "Detailed Report" if row.enteredIn == "detailed" else "Main Report"
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{row.label}: the Additional Budget Cut was entered in the {other}. Clear it there first.")
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{row.label} has no budget to cut.")
+    available = row.budget - row.cut
+    if amount > available + 0.005:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{row.label}: the Additional Budget Cut can't be more than the {available:,.0f} left after Budget Cut.")
+
+    saved = session.exec(
+        select(GaeReportBudgetCut).where(GaeReportBudgetCut.fiscal_year == payload.fiscalYear, GaeReportBudgetCut.row_key == payload.rowKey)
+    ).first()
+    if amount == 0:
+        if saved:
+            session.delete(saved)
+    else:
+        if saved is None:
+            saved = GaeReportBudgetCut(fiscal_year=payload.fiscalYear, row_key=payload.rowKey, amount=amount, updated_by_id=user.id)
+        saved.amount = amount
+        saved.updated_by_id = user.id
+        saved.updated_at = datetime.utcnow()
+        session.add(saved)
+    session.commit()
+    return _build_cut_report(session, payload.fiscalYear, True)
+
+
+def _build_cut_report(session: Session, fiscalYear: int, can_edit: bool) -> GaeCutReportOut:
     rows = session.execute(
         text(
             """
@@ -439,7 +550,11 @@ def gae_budget_cut_report(
                 detailed.append(_cut_row(f"{t}:{s}", s or "(no sub type)", 1, False, agg))
         detailed.append(_cut_row(f"total-{type_norm}", f"Total {section_label}", 0, True, _plus(*section)))
 
+    saved = {c.row_key: c.amount for c in session.exec(select(GaeReportBudgetCut).where(GaeReportBudgetCut.fiscal_year == fiscalYear)).all()}
+    _apply_additional_cuts(main, detailed, saved)
+
     return GaeCutReportOut(
+        canEdit=can_edit,
         fiscalYear=fiscalYear,
         comparisonYear=comparison_year,
         asOfMonth=as_of,

@@ -77,3 +77,22 @@ class PeriodLock(Phase4Model, table=True):
     month: int  # 1-12
     locked_by_id: str
     locked_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class GaeReportBudgetCut(Phase4Model, table=True):
+    """Budget Finalization's GAE Report - an Additional Budget Cut typed on a
+    report line by the Budget Officer, on top of the cuts entered on the
+    requests themselves. Report-level only: it lowers the report's Revised
+    Budget and never changes a request or what is uploaded to SAP. row_key is
+    the report row's key (see routers/gae_report.py); no row = no cut.
+    """
+
+    __tablename__ = "gae_report_budget_cut"
+    __table_args__ = (UniqueConstraint("fiscal_year", "row_key"),)
+
+    id: Optional[int] = Field(default=None, primary_key=True)
+    fiscal_year: int = Field(index=True)
+    row_key: str
+    amount: float
+    updated_by_id: str
+    updated_at: datetime = Field(default_factory=datetime.utcnow)

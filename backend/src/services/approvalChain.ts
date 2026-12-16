@@ -99,14 +99,23 @@ export function isOwnL1Reviewer(r: Pick<ChainRequest, "createdById" | "expenseLi
 }
 
 /**
- * The requestor is the person Centralized Head Review would go to - the head
- * they picked (own-department requests) or the line item's own Centralized
- * Dept Head (column K). Not when column K is blank (the stage then falls to
+ * The requestor is the line item's own Centralized Dept Head (column K) -
+ * whoever was picked as head on an own-department request - or picked
+ * themselves. So a requestor who is both column J and column K skips both
+ * centralized reviews. Not when column K is blank (the stage then falls to
  * the department's Centralized Department Head role, whoever holds it).
  */
 export function isOwnCentralizedHead(r: Pick<ChainRequest, "createdById" | "centralizedHeadId" | "expenseLineItem">): boolean {
-  const head = r.centralizedHeadId ?? r.expenseLineItem?.centralizedHeadId ?? null;
-  return !!head && head === r.createdById;
+  return r.expenseLineItem?.centralizedHeadId === r.createdById || r.centralizedHeadId === r.createdById;
+}
+
+/**
+ * The line item's Centralized Dept Requestor/Reviewer (column J) and
+ * Centralized Dept Head (column K) are the same person: one review, as the
+ * Requestor/Reviewer, covers both - whoever raised the request.
+ */
+export function sameReviewerAndHead(r: Pick<ChainRequest, "expenseLineItem">): boolean {
+  return !!r.expenseLineItem?.centralizedReviewerId && r.expenseLineItem.centralizedReviewerId === r.expenseLineItem.centralizedHeadId;
 }
 
 /** The ordered stages after DRAFT for this request (the last is always BUDGET_OFFICER_REVIEW - Finalize & Upload). */
@@ -149,8 +158,9 @@ export function chainFor(r: ChainRequest, opts: { keep?: RequestStage } = {}): R
   // so it goes straight to the Centralized Department Head.
   if (opts.keep === S.CENTRALIZED_L1_REVIEW || !isOwnL1Reviewer(r)) chain.push(S.CENTRALIZED_L1_REVIEW);
   // Likewise no self-approval: skipped when the requestor is the Centralized
-  // Department Head it would go to.
-  if (opts.keep === S.CENTRALIZED_HEAD_REVIEW || !isOwnCentralizedHead(r)) chain.push(S.CENTRALIZED_HEAD_REVIEW);
+  // Department Head it would go to, or when that head is also the line item's
+  // Centralized Dept Requestor/Reviewer and so reviews it at L1 already.
+  if (opts.keep === S.CENTRALIZED_HEAD_REVIEW || !(isOwnCentralizedHead(r) || sameReviewerAndHead(r))) chain.push(S.CENTRALIZED_HEAD_REVIEW);
   // Departments with a 2nd Centralized Department Head (e.g. Tax, Corporate
   // Finance) review twice: their first head, then the 2nd head.
   if (r.centralizedHead2Review) chain.push(S.CENTRALIZED_HEAD_2_REVIEW);

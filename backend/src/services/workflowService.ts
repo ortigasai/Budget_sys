@@ -176,7 +176,8 @@ export async function submitRequest(requestId: string) {
   if (chain.includes(RequestStage.SBU_HEAD_REVIEW) && !request.sbuHeadId) {
     throw new HttpError(400, 'Select an "SBU or Division Head" for this request.');
   }
-  if (ownDeptInitiated && !request.centralizedHeadId) {
+  // Nothing to pick when Centralized Head Review is skipped (see chainFor).
+  if (ownDeptInitiated && chain.includes(RequestStage.CENTRALIZED_HEAD_REVIEW) && !request.centralizedHeadId) {
     throw new HttpError(400, 'Select a "Centralized Department Head" for this request.');
   }
   return prisma.budgetRequest.update({
