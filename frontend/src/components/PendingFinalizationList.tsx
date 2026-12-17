@@ -63,6 +63,7 @@ export function PendingFinalizationList({ requests, canEdit }: { requests: Budge
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500">
               <tr>
+                <th className="px-3 py-2">Expense Category</th>
                 <th className="px-3 py-2">Expense Line Item</th>
                 <th className="px-3 py-2">Proposed</th>
                 <th className="px-3 py-2">Budget Cut</th>
@@ -74,6 +75,7 @@ export function PendingFinalizationList({ requests, canEdit }: { requests: Budge
             <tbody>
               {items.map((r, i) => (
                 <tr key={r.id} className={`border-t border-slate-100 ${i % 2 === 1 ? "bg-slate-50/60" : ""}`}>
+                  <td className="px-3 py-2 text-xs text-slate-600">{requestLineDisplay(r).category}</td>
                   <td className="px-3 py-2">
                     <Link to={`/requests/${r.id}`} className="font-medium text-emerald-800 hover:underline">
                       {requestLineDisplay(r).name}

@@ -162,8 +162,9 @@ def _current_forecast_year(session: Session) -> int:
 
 def _load(session: Session, fiscal_year: int):
     pairs = {(m.cost_center, m.gl_account): m for m in session.exec(select(GaeCcGlMapping)).all()}
+    # Only the columns used here: these tables are large, and whole rows are slow to load.
     budget: dict[tuple[str, str], list[float]] = defaultdict(_zeros)
-    for r in session.exec(select(SapKssbV2Raw).where(SapKssbV2Raw.fiscal_year == fiscal_year)).all():
+    for r in session.exec(select(SapKssbV2Raw.cost_center, SapKssbV2Raw.gl_account, SapKssbV2Raw.month, SapKssbV2Raw.plan).where(SapKssbV2Raw.fiscal_year == fiscal_year)).all():
         key = (r.cost_center, r.gl_account)
         if key in pairs and 1 <= r.month <= 12:
             budget[key][r.month - 1] += r.plan
@@ -172,7 +173,7 @@ def _load(session: Session, fiscal_year: int):
     for key, series in _finalized_budget(session, fiscal_year).items():
         budget[key] = series
     actual: dict[tuple[str, str], list[float]] = defaultdict(_zeros)
-    for r in session.exec(select(SapFbl3nRaw).where(SapFbl3nRaw.fiscal_year == fiscal_year)).all():
+    for r in session.exec(select(SapFbl3nRaw.cost_center, SapFbl3nRaw.gl_account, SapFbl3nRaw.month, SapFbl3nRaw.amount).where(SapFbl3nRaw.fiscal_year == fiscal_year)).all():
         key = (r.cost_center, r.gl_account)
         if key in pairs and 1 <= r.month <= 12:
             actual[key][r.month - 1] += r.amount
@@ -198,12 +199,12 @@ def _load(session: Session, fiscal_year: int):
     # the real current year, whose actuals live in the continuously-synced
     # sap_fbl3n_raw instead.
     if ly_year == _current_forecast_year(session):
-        for r in session.exec(select(SapFbl3nRaw).where(SapFbl3nRaw.fiscal_year == ly_year)).all():
+        for r in session.exec(select(SapFbl3nRaw.cost_center, SapFbl3nRaw.gl_account, SapFbl3nRaw.month, SapFbl3nRaw.amount).where(SapFbl3nRaw.fiscal_year == ly_year)).all():
             key = (r.cost_center, r.gl_account)
             if key in pairs and 1 <= r.month <= 12:
                 ly[key][r.month - 1] += r.amount
     else:
-        for r in session.exec(select(SapGaePastActualRaw).where(SapGaePastActualRaw.fiscal_year == ly_year)).all():
+        for r in session.exec(select(SapGaePastActualRaw.cost_center, SapGaePastActualRaw.gl_account, SapGaePastActualRaw.month, SapGaePastActualRaw.amount).where(SapGaePastActualRaw.fiscal_year == ly_year)).all():
             key = (r.cost_center, r.gl_account)
             if key in pairs and 1 <= r.month <= 12:
                 ly[key][r.month - 1] += r.amount
@@ -212,7 +213,7 @@ def _load(session: Session, fiscal_year: int):
     # override here (that override only applies to the year currently being
     # finalized, not a prior, already-closed year).
     ly_budget: dict[tuple[str, str], list[float]] = defaultdict(_zeros)
-    for r in session.exec(select(SapKssbV2Raw).where(SapKssbV2Raw.fiscal_year == ly_year)).all():
+    for r in session.exec(select(SapKssbV2Raw.cost_center, SapKssbV2Raw.gl_account, SapKssbV2Raw.month, SapKssbV2Raw.plan).where(SapKssbV2Raw.fiscal_year == ly_year)).all():
         key = (r.cost_center, r.gl_account)
         if key in pairs and 1 <= r.month <= 12:
             ly_budget[key][r.month - 1] += r.plan
@@ -364,7 +365,9 @@ def _apply_additional_cuts(main: list[CutRowOut], detailed: list[CutRowOut], sav
 
     A line that the Detailed Report breaks down (Salaries, Others, ...) can be
     cut either as a whole on the Main Report or per line on the Detailed
-    Report, not both - so the two tables always show the same totals.
+    Report, not both - so the two tables always show the same totals. Every
+    other line can be cut, with or without a budget yet, so a Revised Budget
+    can go below zero.
     """
     detail_total: dict[str, float] = defaultdict(float)
     for row in detailed:
@@ -375,10 +378,6 @@ def _apply_additional_cuts(main: list[CutRowOut], detailed: list[CutRowOut], sav
         row.additionalCut = amount
         row.revised = row.budget - row.cut - amount
 
-    def has_budget(row: CutRowOut) -> bool:
-        # Nothing to cut on a line with no budget, unless a cut is already there to clear.
-        return row.budget - row.cut > 0.005 or row.additionalCut > 0
-
     by_key = {row.key: row for row in main}
     for row in main:
         if row.isTotal:
@@ -386,17 +385,18 @@ def _apply_additional_cuts(main: list[CutRowOut], detailed: list[CutRowOut], sav
         from_detail = detail_total.get(row.key, 0.0)
         settle(row, saved.get(row.key, 0.0) + from_detail)
         row.enteredIn = "detailed" if from_detail else None
-        row.editable = row.key != "unmapped" and not from_detail and has_budget(row)
+        row.editable = not from_detail
 
     def total_of(keys: list[str]) -> float:
         return sum(by_key[k].additionalCut for k in keys if k in by_key)
 
     manpower = total_of([norm for _, norm in MAIN_MANPOWER])
     non_manpower = total_of([norm for _, norm in MAIN_NON_MANPOWER])
+    grand = manpower + non_manpower + total_of(["unmapped"])
     settle(by_key["total-manpower"], manpower)
     settle(by_key["total-non-manpower"], non_manpower)
-    settle(by_key["total"], manpower + non_manpower)
-    settle(by_key["total-without-pb"], manpower + non_manpower - by_key["pb"].additionalCut)
+    settle(by_key["total"], grand)
+    settle(by_key["total-without-pb"], grand - by_key["pb"].additionalCut)
 
     for row in detailed:
         section = row.key[len("total-"):] if row.isTotal else row.key.split(":", 1)[0]
@@ -405,7 +405,7 @@ def _apply_additional_cuts(main: list[CutRowOut], detailed: list[CutRowOut], sav
             settle(row, on_main + detail_total.get(section, 0.0))
         else:
             settle(row, saved.get(row.key, 0.0))
-            row.editable = not on_main and has_budget(row)
+            row.editable = not on_main
         row.enteredIn = "main" if on_main else None
 
 
@@ -441,13 +441,8 @@ def set_additional_cut(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That report line no longer exists. Refresh the page.")
     amount = round(payload.amount, 2)
     if not row.editable:
-        if row.enteredIn:
-            other = "Detailed Report" if row.enteredIn == "detailed" else "Main Report"
-            raise HTTPException(status.HTTP_409_CONFLICT, f"{row.label}: the Additional Budget Cut was entered in the {other}. Clear it there first.")
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{row.label} has no budget to cut.")
-    available = row.budget - row.cut
-    if amount > available + 0.005:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{row.label}: the Additional Budget Cut can't be more than the {available:,.0f} left after Budget Cut.")
+        other = "Detailed Report" if row.enteredIn == "detailed" else "Main Report"
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{row.label}: the Additional Budget Cut was entered in the {other}. Clear it there first.")
 
     saved = session.exec(
         select(GaeReportBudgetCut).where(GaeReportBudgetCut.fiscal_year == payload.fiscalYear, GaeReportBudgetCut.row_key == payload.rowKey)
@@ -463,7 +458,13 @@ def set_additional_cut(
         saved.updated_at = datetime.utcnow()
         session.add(saved)
     session.commit()
-    return _build_cut_report(session, payload.fiscalYear, True)
+    # Only the Additional Budget Cuts changed, so put them on the report already built.
+    _apply_additional_cuts(report.main, report.detailed, _saved_cuts(session, payload.fiscalYear))
+    return report
+
+
+def _saved_cuts(session: Session, fiscal_year: int) -> dict[str, float]:
+    return {c.row_key: c.amount for c in session.exec(select(GaeReportBudgetCut).where(GaeReportBudgetCut.fiscal_year == fiscal_year)).all()}
 
 
 def _build_cut_report(session: Session, fiscalYear: int, can_edit: bool) -> GaeCutReportOut:
@@ -510,6 +511,8 @@ def _build_cut_report(session: Session, fiscalYear: int, can_edit: bool) -> GaeC
             continue
         add_mapped(m, value)
 
+    saved = _saved_cuts(session, fiscalYear)
+
     zero = ZERO
     main: list[CutRowOut] = []
     manpower = [by_type.get(norm, zero) for _, norm in MAIN_MANPOWER]
@@ -529,7 +532,8 @@ def _build_cut_report(session: Session, fiscalYear: int, can_edit: bool) -> GaeC
     main.append(_cut_row("total-non-manpower", "Total Non-Manpower", 0, True, total_non_manpower))
 
     unmapped_total = _plus(*unmapped.values()) if unmapped else zero
-    if unmapped:
+    # Kept while it has a saved cut, so the cut can still be seen and cleared.
+    if unmapped or saved.get("unmapped"):
         main.append(_cut_row("unmapped", "Not in CC-GL mapping", 1, False, unmapped_total))
     grand = _plus(total_manpower, total_non_manpower, unmapped_total)
     main.append(_cut_row("total", "TOTAL", 0, True, grand))
@@ -550,7 +554,6 @@ def _build_cut_report(session: Session, fiscalYear: int, can_edit: bool) -> GaeC
                 detailed.append(_cut_row(f"{t}:{s}", s or "(no sub type)", 1, False, agg))
         detailed.append(_cut_row(f"total-{type_norm}", f"Total {section_label}", 0, True, _plus(*section)))
 
-    saved = {c.row_key: c.amount for c in session.exec(select(GaeReportBudgetCut).where(GaeReportBudgetCut.fiscal_year == fiscalYear)).all()}
     _apply_additional_cuts(main, detailed, saved)
 
     return GaeCutReportOut(

@@ -169,6 +169,7 @@ export function RequestDetailPage() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
+          <div className="text-sm font-medium text-slate-500">{line.category}</div>
           <h1 className="text-lg font-bold tracking-tight text-slate-800">{line.name}</h1>
           {request.ticketNumber && (
             <div className="text-xs font-medium text-slate-500">

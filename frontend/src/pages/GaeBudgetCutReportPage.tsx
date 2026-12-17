@@ -54,17 +54,34 @@ const fmt = (n: number) => (Math.abs(n) < 0.5 ? "—" : Math.round(n).toLocaleSt
 const pct = (variance: number, base: number) => (Math.abs(base) < 0.5 ? "—" : `${((variance / Math.abs(base)) * 100).toFixed(1)}%`);
 
 // One line's Additional Budget Cut. Saves on Enter or on leaving the field;
-// Escape puts the saved amount back.
-function AdditionalCutCell({ row, canEdit, saving, onSave }: { row: CutRow; canEdit: boolean; saving: boolean; onSave: (row: CutRow, amount: number) => Promise<unknown> }) {
+// Escape puts the saved amount back. A line already cut in the other table keeps
+// its box, greyed out, with the reason on hover.
+function AdditionalCutCell({ row, canEdit, onSave }: { row: CutRow; canEdit: boolean; onSave: (row: CutRow, amount: number) => Promise<unknown> }) {
   const [draft, setDraft] = useState<string | null>(null);
-  if (!canEdit || !row.editable) {
-    const other = row.enteredIn === "main" ? "Main Report" : row.enteredIn === "detailed" ? "Detailed Report" : null;
-    return <span title={other ? `Entered in the ${other}` : undefined}>{fmt(row.additionalCut)}</span>;
+  const [saving, setSaving] = useState(false);
+  const other = row.enteredIn === "main" ? "Main Report" : row.enteredIn === "detailed" ? "Detailed Report" : null;
+  if (!canEdit || row.isTotal) return <span title={other ? `Entered in the ${other}` : undefined}>{fmt(row.additionalCut)}</span>;
+  if (!row.editable) {
+    return (
+      <input
+        type="text"
+        readOnly
+        tabIndex={-1}
+        aria-label={`Additional Budget Cut: ${row.label}`}
+        title={`Entered in the ${other}. Clear it there to enter it here.`}
+        className="w-full cursor-not-allowed rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-right text-sm tabular-nums text-slate-500 focus:outline-none"
+        value={fmt(row.additionalCut)}
+      />
+    );
   }
   const commit = async () => {
     if (draft === null) return;
     const amount = Number(draft.replace(/,/g, "")) || 0;
-    if (Math.abs(amount - row.additionalCut) >= 0.005) await onSave(row, amount);
+    if (Math.abs(amount - row.additionalCut) >= 0.005) {
+      setSaving(true);
+      await onSave(row, amount);
+      setSaving(false);
+    }
     setDraft(null);
   };
   return (
@@ -98,7 +115,6 @@ function CutTable({
   budgetLabel,
   compareLabel,
   canEdit,
-  savingKey,
   onSave,
 }: {
   title: string;
@@ -107,7 +123,6 @@ function CutTable({
   budgetLabel: string;
   compareLabel: string;
   canEdit: boolean;
-  savingKey: string | null;
   onSave: (row: CutRow, amount: number) => Promise<unknown>;
 }) {
   return (
@@ -142,10 +157,12 @@ function CutTable({
                 </td>
                 <td className="px-4 py-1 text-right tabular-nums">{fmt(row.budget)}</td>
                 <td className="px-4 py-1 text-right tabular-nums">{fmt(row.cut)}</td>
-                <td className={`py-1 text-right tabular-nums ${canEdit && row.editable ? "px-2" : "px-4"}`}>
-                  <AdditionalCutCell row={row} canEdit={canEdit} saving={savingKey === row.key} onSave={onSave} />
+                <td className={`py-1 text-right tabular-nums ${canEdit && !row.isTotal ? "px-2" : "px-4"}`}>
+                  <AdditionalCutCell row={row} canEdit={canEdit} onSave={onSave} />
                 </td>
-                <td className="px-4 py-1 text-right tabular-nums">{fmt(row.revised)}</td>
+                <td className={`px-4 py-1 text-right tabular-nums ${row.revised <= -0.5 ? "text-red-700" : ""}`} title={row.revised <= -0.5 ? "The cuts are more than this line's budget" : undefined}>
+                  {fmt(row.revised)}
+                </td>
                 <td className="px-4 py-1 text-right tabular-nums">{fmt(compare)}</td>
                 <td className="px-4 py-1 text-right tabular-nums">{fmt(variance)}</td>
                 <td className="px-4 py-1 text-right tabular-nums">{pct(variance, compare)}</td>
@@ -170,6 +187,9 @@ export function GaeBudgetCutReportPage() {
 
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveCut = useMutation({
+    // One save at a time, so going quickly from line to line always ends on
+    // the report that has every amount.
+    scope: { id: "gae-additional-budget-cut" },
     mutationFn: async ({ rowKey, amount }: { rowKey: string; amount: number }) =>
       (await api2.post<GaeCutReport>("/reports/gae-budget-cut-report/additional-cut", { fiscalYear: targetYear, rowKey, amount })).data,
     onMutate: () => setSaveError(null),
@@ -181,7 +201,6 @@ export function GaeBudgetCutReportPage() {
   });
   const tableProps = {
     canEdit: !!data?.canEdit,
-    savingKey: saveCut.isPending ? saveCut.variables.rowKey : null,
     onSave: (row: CutRow, amount: number) => saveCut.mutateAsync({ rowKey: row.key, amount }).catch(() => undefined),
   };
 
@@ -224,8 +243,8 @@ export function GaeBudgetCutReportPage() {
           <CutTable title="Detailed Report" rows={data.detailed} comparison={comparison} budgetLabel={String(data.fiscalYear)} compareLabel={compareLabel} {...tableProps} />
           {data.canEdit && (
             <p className="text-xs text-slate-500">
-              Additional Budget Cut saves when you press Enter or leave the field. For a line that the Detailed Report breaks down (Salaries, Employee Benefits, Professional Fees, Contracted Services, Others), enter it either
-              in the Main Report or on its detailed lines — the other table then shows the total.
+              Additional Budget Cut saves when you press Enter or leave the field. A Revised Budget in red means the cuts are more than the line's budget. For a line that the Detailed Report breaks down (Salaries, Employee Benefits, Professional Fees, Contracted Services, Others), enter it either
+              in the Main Report or on its detailed lines — the other table's fields are then greyed out until you clear it.
             </p>
           )}
           <p className="text-xs text-slate-500">Revised Budget is Budget less Budget Cut and Additional Budget Cut. Variance is Revised Budget less {comparison === "actual" ? "Actual" : "Forecast"}; Variance % is that over {comparison === "actual" ? "Actual" : "Forecast"}.</p>
