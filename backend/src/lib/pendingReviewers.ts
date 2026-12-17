@@ -1,7 +1,8 @@
-import { HeadcountRequestStage, RequestStage, RoleType, Sbu } from "@prisma/client";
+import { HeadcountRequestStage, RequestCategory, RequestStage, RoleType, Sbu } from "@prisma/client";
 import { requestSbu } from "../services/approvalChain";
 import { prisma } from "../prisma";
 import { HR_ANALYST_REVIEWER_EMAIL, HR_HEAD_APPROVER_EMAIL } from "./headcountHrHead";
+import { isNpcCorporate, NPC_CORPORATE_FINANCE_REVIEWER_EMAIL } from "./npcCorporateFinance";
 
 // Reverse of budgetRequests.ts's STAGE_BY_ROLE (role -> stage) — given a
 // stage, which role currently owns it. Department Heads are scoped by the
@@ -50,6 +51,7 @@ async function reviewerNamesForRole(roleType: RoleType, departmentId: string | n
 // holds the stage's role for that department / SBU.
 export async function resolveBudgetRequestPendingReviewers(
   request: {
+    requestCategory: RequestCategory;
     currentStage: RequestStage;
     departmentId: string;
     assigneeId?: string | null;
@@ -87,6 +89,10 @@ export async function resolveBudgetRequestPendingReviewers(
   }
   if (stage === RequestStage.SF_VALIDATION || stage === RequestStage.SF_HEAD_REVIEW) {
     const sbu = requestSbu({ sbu: request.sbu ?? null, npcSbu: request.npcSbu ?? null });
+    if (stage === RequestStage.SF_VALIDATION && isNpcCorporate(request.requestCategory, sbu)) {
+      const u = await prisma.user.findUnique({ where: { email: NPC_CORPORATE_FINANCE_REVIEWER_EMAIL }, select: { name: true } });
+      return u ? [u.name] : [];
+    }
     // SBU Finance Validation is for the SBU Finance Reviewers; SBU Finance Head Review is for the SBU Finance Heads.
     const roles = stage === RequestStage.SF_HEAD_REVIEW ? [RoleType.BU_FINANCE_HEAD] : [RoleType.BU_FINANCE_OFFICER];
     const rows = await prisma.sbuRoleAssignment.findMany({ where: { roleType: { in: roles }, ...(sbu ? { sbu } : {}) }, include: { user: true } });

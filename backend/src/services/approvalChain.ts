@@ -1,5 +1,6 @@
 import { RequestCategory, RequestStage, RoleType, Sbu } from "@prisma/client";
 import type { AuthedUser } from "../middleware/auth";
+import { isNpcCorporate, isNpcCorporateFinanceReviewer } from "../lib/npcCorporateFinance";
 import { prisma } from "../prisma";
 
 // "Budgeting System_Approval Workflow" - the New Request approval chains.
@@ -255,7 +256,9 @@ export function canActOnStage(user: AuthedUser, r: ChainRequest, stage: RequestS
     case S.CENTRALIZED_HEAD_2_REVIEW:
       return !!r.expenseLineItem && hasDeptRole(user, RoleType.CENTRALIZED_DEPARTMENT_HEAD_2, r.expenseLineItem.ownerDepartmentId);
     case S.SF_VALIDATION:
-      // SBU Finance Reviewer only; the SBU Finance Head acts at SF_HEAD_REVIEW.
+      // NPC Corporate has its own named reviewer. Otherwise the SBU Finance
+      // Reviewer only; the SBU Finance Head acts at SF_HEAD_REVIEW.
+      if (isNpcCorporate(r.requestCategory, requestSbu(r))) return isNpcCorporateFinanceReviewer(user);
       return hasSbuRole(user, RoleType.BU_FINANCE_OFFICER, requestSbu(r));
     case S.SF_HEAD_REVIEW:
       return hasSbuRole(user, RoleType.BU_FINANCE_HEAD, requestSbu(r));

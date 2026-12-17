@@ -51,7 +51,8 @@ export function SbuRoleAssignmentsTab() {
     <div className="space-y-4">
       <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-800">
         Assigns the three Phase 3 DOE-stream roles (BU Finance Head, BU Head, BU Finance Officer) per SBU — a DOE
-        transfer request routes to its SBU's assignees at each stage.
+        transfer request routes to its SBU's assignees at each stage. SBU Finance Validation of NPC Corporate requests
+        is the one exception: it always goes to Princess Vera P. Jumalon, whoever is assigned here.
       </p>
 
       <div className="flex flex-wrap items-end gap-2 text-sm">
