@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api2 } from "../api/client";
+import { Link } from "react-router-dom";
+import { api, api2 } from "../api/client";
+import type { BoardBudgetRow } from "../components/BoardApprovedGrid";
 import { PageHeader } from "../components/PageHeader";
 import { useFiscalYear } from "../lib/fiscalCycle";
 
@@ -175,6 +177,58 @@ function CutTable({
   );
 }
 
+function SummaryTile({ label, value, note, negative }: { label: string; value: string; note: ReactNode; negative?: boolean }) {
+  return (
+    <div className={`rounded-lg border p-3 ${negative ? "border-red-200 bg-red-50" : "border-emerald-200 bg-emerald-50"}`}>
+      <div className="text-xs font-medium text-slate-600">{label}</div>
+      <div className={`mt-0.5 text-lg font-bold tabular-nums ${negative ? "text-red-700" : "text-emerald-800"}`}>{value}</div>
+      <div className="mt-0.5 text-xs text-slate-500">{note}</div>
+    </div>
+  );
+}
+
+// The year's Board-Approved GAE budget (the G&A figure on the Consolidated
+// Board-Approved P&L) against everything requested - the report's own TOTAL.
+function BoardVsRequested({ fiscalYear, total }: { fiscalYear: number; total: CutRow }) {
+  const { data: boardBudget, isError } = useQuery({
+    queryKey: ["board-approved-budget", fiscalYear],
+    queryFn: async () => (await api.get<{ history: BoardBudgetRow[] }>("/admin/board-approved-budget", { params: { fiscalYear } })).data,
+  });
+  // Newest first, so the first GAE row is the current figure.
+  const board = boardBudget?.history.find((h) => h.requestCategory === "GAE")?.amount ?? null;
+  const boardText = isError ? "Could not load" : !boardBudget ? "…" : board === null ? "Not set" : fmt(board);
+  const variance = board === null ? null : board - total.budget;
+  const cuts = total.cut + total.additionalCut;
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" style={{ maxWidth: LABEL_COL + DATA_COLS * DATA_COL + 2 }}>
+      <SummaryTile
+        label={`Board-Approved GAE Budget ${fiscalYear}`}
+        value={boardText}
+        note={
+          <Link to="/step5?category=SBU" className="font-semibold text-emerald-700 hover:underline">
+            Consolidated Board-Approved P&amp;L →
+          </Link>
+        }
+      />
+      <SummaryTile
+        label={`Total Budget Request ${fiscalYear}`}
+        value={fmt(total.budget)}
+        note={cuts > 0.5 ? `Before budget cuts. After cuts: ${fmt(total.revised)}` : "Same as TOTAL Budget in the report below"}
+      />
+      <SummaryTile
+        label="Variance"
+        value={variance === null ? "—" : fmt(variance)}
+        negative={variance !== null && variance <= -0.5}
+        note={
+          variance === null
+            ? "Board-Approved less Total Budget Request"
+            : `Requests are ${variance <= -0.5 ? "over" : "within"} the Board-Approved budget${cuts > 0.5 ? `. After cuts: ${fmt(board! - total.revised)}` : ""}`
+        }
+      />
+    </div>
+  );
+}
+
 export function GaeBudgetCutReportPage() {
   const { targetYear } = useFiscalYear();
   const queryClient = useQueryClient();
@@ -210,8 +264,11 @@ export function GaeBudgetCutReportPage() {
       : `Forecast ${data.comparisonYear}`
     : "";
 
+  const total = data?.main.find((r) => r.key === "total");
+
   return (
     <div className="space-y-4">
+      {data && total && <BoardVsRequested fiscalYear={data.fiscalYear} total={total} />}
       <PageHeader
         subtitle={`GAE budget for ${targetYear}, from the GAE requests at Budget Officer review or already finalized. Budget Cuts are the ones entered on each request under Pending Requests; Additional Budget Cuts are entered here per line and only change this report. Actual and Forecast are ${targetYear - 1}'s, as on the Reports page's GAE Report.`}
       />

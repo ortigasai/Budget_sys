@@ -65,9 +65,10 @@ export function ExpenseLineItemsTab() {
       }
       const migrated = data.migratedRequests.length > 0 ? ` Requests moved to the updated row for ${data.migratedRequests.length} item(s) whose category or company changed: ${data.migratedRequests.map((s: any) => s.name).join(", ")}.` : "";
       const skipped = data.skippedRemovals.length > 0 ? ` ${data.skippedRemovals.length} item(s) no longer listed but still used by requests - pick their replacements under "Retired line items still used by requests": ${data.skippedRemovals.map((s: any) => s.name).join(", ")}.` : "";
+      const rerouted = data.reroutedRequests.length > 0 ? ` ${data.reroutedRequests.length} waiting request(s) moved to the reviewer now in the file: ${data.reroutedRequests.map((s: any) => `${s.name} (${s.reason})`).join("; ")}.` : "";
       setUploadStatus({
         ok: true,
-        message: `Catalog updated: ${data.created} added, ${data.updated} updated, ${data.removed} removed.${migrated}${skipped}`,
+        message: `Catalog updated: ${data.created} added, ${data.updated} updated, ${data.removed} removed.${migrated}${skipped}${rerouted}`,
       });
     },
   });

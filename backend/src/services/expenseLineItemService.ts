@@ -1,10 +1,11 @@
-import { BudgetCodePrefixKind, RequestStage } from "@prisma/client";
+import { BudgetCodePrefixKind, Prisma, RequestStage } from "@prisma/client";
 import { HttpError } from "../httpError";
 import { prisma } from "../prisma";
 import { buildExpenseLineItemId, parseExpenseLineItemsBuffer } from "../lib/expenseLineItemCatalog";
 import { formatBudgetCode, getBudgetCodePrefixCode, nextBudgetCode } from "../lib/budgetCode";
 import { getFiscalCycle } from "../lib/fiscalCycle";
 import { splitDepartmentList } from "../lib/departmentVisibility";
+import { assigneeForStage, isOwnL1Reviewer, nextStageAfter } from "./approvalChain";
 
 // Same fuzzy name-matching convention prisma/importCentralizedReviewers.ts
 // uses for columns J/K, folded into the main catalog upload so a future
@@ -37,7 +38,40 @@ export interface ExpenseLineItemUploadResult {
   removed: number;
   migratedRequests: { name: string; reason: string }[];
   skippedRemovals: { name: string; reason: string }[];
+  // Requests that were waiting on a previous Centralized Dept Requestor/Reviewer.
+  reroutedRequests: { name: string; reason: string }[];
   errors: string[];
+}
+
+// A request keeps the Centralized Dept Requestor/Reviewer (column J) it was
+// given when it reached Centralized L1 Review, so one waiting there when the
+// workbook names someone else would stay with the previous person. It follows
+// the workbook instead - and when the new reviewer is the requestor, it moves
+// on as if just submitted (no reviewing your own request; see chainFor).
+// Left alone: requests someone reassigned by hand, and items with no reviewer
+// in column J. A request returned to this stage goes to the new reviewer even
+// if that's the requestor, so the return is dealt with rather than skipped.
+export async function rerouteWaitingL1Requests(tx: Prisma.TransactionClient): Promise<{ name: string; reason: string }[]> {
+  const waiting = await tx.budgetRequest.findMany({
+    where: { currentStage: RequestStage.CENTRALIZED_L1_REVIEW, expenseLineItem: { centralizedReviewerId: { not: null } } },
+    include: { expenseLineItem: true, reviewDecisions: { orderBy: { timestamp: "desc" }, take: 1 } },
+  });
+  const moved: { request: (typeof waiting)[number]; assigneeId: string | null }[] = [];
+  for (const r of waiting) {
+    const reviewerId = r.expenseLineItem!.centralizedReviewerId;
+    const last = r.reviewDecisions[0]?.decision;
+    if (r.assigneeId === reviewerId || last === "REASSIGN") continue;
+    const next = isOwnL1Reviewer(r) && last !== "RETURN" ? nextStageAfter(r, r.currentStage) : null;
+    const assigneeId = next ? assigneeForStage(r, next) : reviewerId;
+    await tx.budgetRequest.update({ where: { id: r.id }, data: { currentStage: next ?? r.currentStage, assigneeId } });
+    moved.push({ request: r, assigneeId });
+  }
+  const people = await tx.user.findMany({ where: { id: { in: moved.flatMap((m) => [m.assigneeId, m.request.assigneeId]).filter((id): id is string => !!id) } }, select: { id: true, name: true } });
+  const nameOf = (id: string | null) => people.find((p) => p.id === id)?.name ?? "the next reviewer";
+  return moved.map(({ request, assigneeId }) => ({
+    name: `${request.ticketNumber ?? "No ticket"} ${request.expenseLineItem!.name}`,
+    reason: request.assigneeId ? `from ${nameOf(request.assigneeId)} to ${nameOf(assigneeId)}` : `to ${nameOf(assigneeId)}`,
+  }));
 }
 
 // Admin Console "Upload Template" button (override mode): every row in the
@@ -66,6 +100,7 @@ export async function overrideExpenseLineItemsFromUpload(
       removed: 0,
       migratedRequests: [],
       skippedRemovals: [],
+      reroutedRequests: [],
       errors: ["No valid rows found in the uploaded file."],
     };
   }
@@ -117,7 +152,7 @@ export async function overrideExpenseLineItemsFromUpload(
     );
   }
   if (errors.length > 0) {
-    return { ok: false, created: 0, updated: 0, removed: 0, migratedRequests: [], skippedRemovals: [], errors };
+    return { ok: false, created: 0, updated: 0, removed: 0, migratedRequests: [], skippedRemovals: [], reroutedRequests: [], errors };
   }
 
   // Resolved ahead of the transaction below - CD-prefix lookups and Budget
@@ -289,7 +324,8 @@ export async function overrideExpenseLineItemsFromUpload(
         removed++;
       }
 
-      return { created, updated, removed, migratedRequests, skippedRemovals };
+      const reroutedRequests = await rerouteWaitingL1Requests(tx);
+      return { created, updated, removed, migratedRequests, skippedRemovals, reroutedRequests };
     },
     { maxWait: 15000, timeout: 60000 }
   );

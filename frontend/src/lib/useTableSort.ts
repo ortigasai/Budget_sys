@@ -5,9 +5,9 @@ export type SortDir = "asc" | "desc";
 // Sorts rows by one column at a time. Click a header once for ascending,
 // again for descending, a third time to clear back to the original order.
 // Numbers sort numerically; everything else sorts case-insensitively, and
-// blanks always go last.
-export function useTableSort<T>(rows: T[], getValue: (row: T, key: string) => string | number | null | undefined) {
-  const [sortKey, setSortKey] = useState<string | null>(null);
+// blanks always go last. initialKey starts the table sorted by that column.
+export function useTableSort<T>(rows: T[], getValue: (row: T, key: string) => string | number | null | undefined, initialKey: string | null = null) {
+  const [sortKey, setSortKey] = useState<string | null>(initialKey);
   const [sortDir, setSortDir] = useState<SortDir>("asc");
 
   const sorted = useMemo(() => {
