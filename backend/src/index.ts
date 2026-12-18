@@ -4,6 +4,7 @@ import { getFiscalCycle } from "./lib/fiscalCycle";
 import { runScheduledSync } from "./lib/backgroundSync";
 import { syncHistoricalActualsFromSap } from "./services/historicalActualsService";
 import { runManpowerRecompute } from "./services/manpowerService";
+import { skipOwnSbuFinanceStagesForWaiting } from "./services/workflowService";
 
 const port = Number(process.env.PORT ?? 4000);
 // Optional - unset (default "0.0.0.0") preserves today's behavior. The IIS
@@ -15,6 +16,16 @@ const app = createApp();
 app.listen(port, host, () => {
   console.log(`Budgeting System API listening on http://${host}:${port}`);
 });
+
+// Requests still waiting at an SBU Finance stage their own requestor holds
+// (submitted before the self-approval skips) move on - see the function.
+skipOwnSbuFinanceStagesForWaiting()
+  .then(({ requestsMoved, revenueBatchesMoved }) => {
+    if (requestsMoved || revenueBatchesMoved) {
+      console.log(`[sbu-finance] moved ${requestsMoved} request(s) and ${revenueBatchesMoved} Revenue batch(es) past their requestor's own SBU Finance stages`);
+    }
+  })
+  .catch((err) => console.error("[sbu-finance] waiting-request skip check failed:", err));
 
 // Runs GAE/DOE Forecast's and Manpower's own SAP pulls automatically every
 // 10 minutes, same as backend-py's own SAP sync scheduler (main.py) - an

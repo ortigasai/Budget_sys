@@ -17,6 +17,7 @@ import { NPC_SBU_VALUES } from "../lib/npcSbu";
 import { getSyncStatus, startBackgroundSync } from "../lib/backgroundSync";
 import { ACCESS_GROUPS, ACCESS_MATRIX, getEffectiveMatrix, invalidateAccessMatrix } from "../lib/accessControl";
 import { FEATURE_TOGGLE_KEYS, FEATURE_TOGGLES } from "../lib/featureToggles";
+import { skipOwnSbuFinanceStagesForWaiting } from "../services/workflowService";
 
 export const adminRouter = Router();
 
@@ -360,6 +361,8 @@ adminRouter.post(
       data: { ...body, assignedById: req.user!.id },
       include: { user: true },
     });
+    // Their own waiting requests at that SBU's Finance stages move on.
+    await skipOwnSbuFinanceStagesForWaiting().catch((err) => console.error("[sbu-finance] waiting-request skip check failed:", err));
     res.status(201).json(created);
   })
 );
