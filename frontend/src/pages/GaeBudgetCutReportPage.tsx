@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { api, api2 } from "../api/client";
+import { api, api2, exportTableToExcel } from "../api/client";
 import type { BoardBudgetRow } from "../components/BoardApprovedGrid";
 import { PageHeader } from "../components/PageHeader";
 import { useFiscalYear } from "../lib/fiscalCycle";
@@ -177,6 +177,62 @@ function CutTable({
   );
 }
 
+// The report as an .xlsx, as on screen: Main Report, then Detailed Report
+// under its own header row, for the chosen Primary Comparison.
+async function exportReport(data: GaeCutReport, comparison: Comparison, compareLabel: string) {
+  const budgetLabel = String(data.fiscalYear);
+  const headers = (title: string) => [title, `Budget ${budgetLabel}`, "Budget Cut", "Additional Budget Cut", `Revised Budget ${budgetLabel}`, compareLabel, "Variance", "Variance %"];
+  const rows: (string | number | null)[][] = [];
+  const boldRows: number[] = [];
+  const headerRows: number[] = [];
+  const addRows = (list: CutRow[]) => {
+    for (const r of list) {
+      const compare = r[comparison];
+      const variance = r.revised - compare;
+      if (r.isTotal) boldRows.push(rows.length);
+      rows.push([
+        r.level === 1 ? `    ${r.label}` : r.label,
+        r.budget,
+        r.cut,
+        r.additionalCut,
+        r.revised,
+        compare,
+        variance,
+        // Same rule as the page: no % when there's nothing to compare against.
+        Math.abs(compare) < 0.5 ? null : variance / Math.abs(compare),
+      ]);
+    }
+  };
+  addRows(data.main);
+  rows.push([]);
+  headerRows.push(rows.length);
+  rows.push(headers("Detailed Report"));
+  addRows(data.detailed);
+  rows.push([]);
+  rows.push([`Revised Budget is Budget less Budget Cut and Additional Budget Cut. Variance is Revised Budget less ${comparison === "actual" ? "Actual" : "Forecast"}; Variance % is that over ${comparison === "actual" ? "Actual" : "Forecast"}.`]);
+  if (data.unmapped.length > 0) {
+    rows.push([`Not in the CC-GL mapping (counted in TOTAL only): ${data.unmapped.map((u) => `${u.costCenter} / ${u.glAccount} (${fmt(u.budget)})`).join(", ")}.`]);
+  }
+
+  const columns = headers("Main Report").map((header, i) => ({
+    header,
+    numeric: i > 0 && i < 7,
+    percent: i === 7,
+    width: i === 0 ? 48 : 18,
+  }));
+  await exportTableToExcel({
+    filename: `GAE Report ${data.fiscalYear} - Budget vs ${comparison === "actual" ? "Actual" : "Forecast"}`,
+    sheetName: "GAE Report",
+    title: `GAE Report - Budget ${data.fiscalYear} vs ${compareLabel}`,
+    note: `${data.requestCount.toLocaleString()} request${data.requestCount === 1 ? "" : "s"} · Amounts in PHP`,
+    columns,
+    rows,
+    boldRows,
+    headerRows,
+    autoFilter: false,
+  });
+}
+
 function SummaryTile({ label, value, note, negative }: { label: string; value: string; note: ReactNode; negative?: boolean }) {
   return (
     <div className={`rounded-lg border p-3 ${negative ? "border-red-200 bg-red-50" : "border-emerald-200 bg-emerald-50"}`}>
@@ -266,6 +322,21 @@ export function GaeBudgetCutReportPage() {
 
   const total = data?.main.find((r) => r.key === "total");
 
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const onExport = async () => {
+    if (!data) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      await exportReport(data, comparison, compareLabel);
+    } catch {
+      setExportError("Could not export to Excel. Please try again.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {data && total && <BoardVsRequested fiscalYear={data.fiscalYear} total={total} />}
@@ -290,10 +361,21 @@ export function GaeBudgetCutReportPage() {
         <section className="space-y-4 rounded-lg border border-emerald-200 bg-white p-4 shadow-sm">
           <div className="flex flex-wrap items-baseline justify-between gap-2" style={{ maxWidth: LABEL_COL + DATA_COLS * DATA_COL }}>
             <h2 className="text-base font-semibold text-slate-800">GAE Report</h2>
-            <span className="text-xs text-slate-500">
-              Budget {data.fiscalYear} vs {compareLabel} · {data.requestCount.toLocaleString()} request{data.requestCount === 1 ? "" : "s"} · Amounts in PHP
-            </span>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-slate-500">
+                Budget {data.fiscalYear} vs {compareLabel} · {data.requestCount.toLocaleString()} request{data.requestCount === 1 ? "" : "s"} · Amounts in PHP
+              </span>
+              <button
+                type="button"
+                onClick={onExport}
+                disabled={exporting}
+                className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+              >
+                {exporting ? "Exporting…" : "Export to Excel"}
+              </button>
+            </div>
           </div>
+          {exportError && <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{exportError}</div>}
           {saveError && <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{saveError}</div>}
           <CutTable title="Main Report" rows={data.main} comparison={comparison} budgetLabel={String(data.fiscalYear)} compareLabel={compareLabel} {...tableProps} />
           <h3 className="pt-2 text-sm font-semibold text-slate-800">Detailed Report</h3>

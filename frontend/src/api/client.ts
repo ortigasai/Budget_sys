@@ -122,13 +122,26 @@ export interface InboxNotifications {
 export interface ExportTableColumn {
   header: string;
   numeric?: boolean;
+  // Values are fractions (0.25 = 25%).
+  percent?: boolean;
   width?: number;
 }
 
 // "Export to Excel" for a table already on screen: sends exactly the rows
 // shown (after the user's filters and sort) to /export/table, which returns
-// them as an .xlsx - see backend/src/routes/exportTable.ts.
-export async function exportTableToExcel(payload: { filename: string; sheetName?: string; title?: string; columns: ExportTableColumn[]; rows: (string | number | null)[][] }) {
+// them as an .xlsx - see backend/src/routes/exportTable.ts. boldRows /
+// headerRows are indexes into rows (total lines; a second table's header).
+export async function exportTableToExcel(payload: {
+  filename: string;
+  sheetName?: string;
+  title?: string;
+  note?: string;
+  columns: ExportTableColumn[];
+  rows: (string | number | null)[][];
+  boldRows?: number[];
+  headerRows?: number[];
+  autoFilter?: boolean;
+}) {
   const res = await api.post("/export/table", payload, { responseType: "blob" });
   const blobUrl = URL.createObjectURL(res.data as Blob);
   const a = document.createElement("a");
