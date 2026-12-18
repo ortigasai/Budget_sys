@@ -168,7 +168,11 @@ export interface EmployeeImportResult {
 // Upserts Department (get-or-create by name), User (matched by email for the
 // email-keyed roster, or by employeeIdNumber for the legacy roster), role
 // assignments from the roster's Role column, and Position (distinct values).
-export async function applyEmployeeImport(prisma: PrismaClient, employees: ParsedEmployee[]): Promise<EmployeeImportResult> {
+// Takes any client configuration: the app's shared client (src/prisma.ts,
+// which omits User.passwordHash from results) and the seed scripts' plain
+// one. This only writes the hash, never reads it back.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function applyEmployeeImport(prisma: PrismaClient<any, any, any>, employees: ParsedEmployee[]): Promise<EmployeeImportResult> {
   const passwordHash = await testPasswordHash();
   const departmentCache = new Map<string, string>();
 

@@ -1,5 +1,8 @@
 generator client {
   provider = "prisma-client-js"
+  // omitApi: lets src/prisma.ts omit User.passwordHash from every query
+  // result by default (see the comment there).
+  previewFeatures = ["omitApi"]
 }
 
 datasource db {

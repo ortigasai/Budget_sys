@@ -91,7 +91,12 @@ authRouter.post("/login", async (req, res) => {
   }
 
   const user = await findUserForLogin(email);
-  if (!user || !user.passwordHash || !(await bcrypt.compare(password, user.passwordHash))) {
+  // The shared client omits passwordHash from every result (src/prisma.ts),
+  // so password login asks for the hash on its own, here and nowhere else.
+  const passwordHash = user
+    ? (await prisma.user.findUnique({ where: { id: user.id }, select: { passwordHash: true } }))?.passwordHash
+    : null;
+  if (!user || !passwordHash || !(await bcrypt.compare(password, passwordHash))) {
     res.status(401).json({ error: "Invalid email or password." });
     return;
   }

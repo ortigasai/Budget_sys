@@ -17,9 +17,12 @@ import { approvedBudgetRouter } from "./routes/approvedBudget";
 import { newExpenseRequestsRouter } from "./routes/newExpenseRequests";
 import { exportTableRouter } from "./routes/exportTable";
 import { notificationsRouter } from "./routes/notifications";
+import { safeJsonReplacer } from "./lib/jsonSafety";
 
 export function createApp() {
   const app = express();
+  // Strips passwordHash (and similar) from every res.json() body.
+  app.set("json replacer", safeJsonReplacer);
 
   app.use(cors());
   // Table exports post every row the page shows, so they get a larger limit.
