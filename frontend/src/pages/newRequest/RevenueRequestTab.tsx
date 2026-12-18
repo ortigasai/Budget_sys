@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "../../context/AuthContext";
 import { sfSbus } from "../../lib/groupScope";
-import { api, downloadFile, downloadErrorMessage, SBU_OPTIONS, type Company, type RevenueBatchDetail, type Sbu } from "../../api/client";
+import { api, boardTieOutWarning, downloadFile, downloadErrorMessage, SBU_OPTIONS, type Company, type RevenueBatchDetail, type Sbu } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
 import { SectionLabel } from "../../components/TabBar";
 import { useFiscalYear } from "../../lib/fiscalCycle";
@@ -175,7 +175,7 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
                 <div className="mt-1 text-xs text-slate-500">
                   {boardAmountForSbu !== undefined ? (
                     <>
-                      {FISCAL_YEAR} Board-Approved Budget: <span className="font-semibold text-emerald-700">{peso(boardAmountForSbu)}</span> — your template's total (January to December, all rows) must tie up with this figure.
+                      {FISCAL_YEAR} Board-Approved Budget: <span className="font-semibold text-emerald-700">{peso(boardAmountForSbu)}</span> — the SBU's Revenue templates for all its Companies combined (January to December, all rows) should tie up with this figure. Uploads still go through if they don't, with a warning.
                     </>
                   ) : (
                     <span className="text-red-600">The Budget Officer hasn't set the {FISCAL_YEAR} Board-Approved Budget for this SBU yet — uploads will be rejected until they do.</span>
@@ -243,6 +243,11 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
                 <div className="text-sm text-slate-600">
                   {activeBatch.rowCount} CC-GL row(s) · Total <span className="font-semibold text-emerald-700">{peso(activeBatch.totalAmount)}</span> · Stage: <span className="font-medium">{STAGE_LABELS[activeBatch.currentStage] ?? activeBatch.currentStage}</span>
                 </div>
+                {boardTieOutWarning(activeBatch) && (
+                  <div role="alert" className="mt-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                    <span className="font-semibold">Warning:</span> {boardTieOutWarning(activeBatch)} {isDraft ? "You can still submit it, or use Override File to upload a corrected template." : ""}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {isDraft && (

@@ -783,11 +783,33 @@ export interface RevenueBatchSummary {
   company: { id: string; name: string; code: string } | null;
   sourceFileRef: string;
   boardApprovedAmountAtUpload: number | null;
+  // The SBU's Revenue across all its live Company uploads for the year
+  // (cancelled/rejected left out), the SBU's current Board-Approved Budget,
+  // and the combined total less that budget (0 when they tie up). Null on a
+  // cancelled/rejected upload.
+  sbuTotalAmount: number | null;
+  sbuUploadCount: number;
+  boardApprovedAmount: number | null;
+  boardVariance: number | null;
   rowCount: number;
   totalAmount: number;
   currentStage: string;
   status: string;
   createdAt: string;
+}
+
+// Revenue templates (one per Company) may be uploaded even when the SBU's
+// combined total doesn't tie up with its Board-Approved Budget; this is the
+// warning shown for it.
+export function boardTieOutWarning(batch: Pick<RevenueBatchSummary, "boardVariance" | "boardApprovedAmount" | "sbuTotalAmount" | "sbuUploadCount" | "totalAmount" | "fiscalYear" | "sbu">): string | null {
+  if (!batch.boardVariance || batch.boardApprovedAmount === null || batch.sbuTotalAmount === null) return null;
+  const peso = (n: number) => `₱${n.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  const sbu = batch.sbu ? SBU_OPTIONS.find((o) => o.value === batch.sbu)?.label ?? batch.sbu : "this SBU";
+  const combined =
+    batch.sbuUploadCount > 1
+      ? `Combined Revenue for ${sbu} across ${batch.sbuUploadCount} company uploads (${peso(batch.sbuTotalAmount)}, this one ${peso(batch.totalAmount)})`
+      : `Revenue for ${sbu} (${peso(batch.sbuTotalAmount)}, from this upload only so far)`;
+  return `${combined} does not tie up with the ${batch.fiscalYear} Board-Approved Budget for ${sbu} (${peso(batch.boardApprovedAmount)}) — ${peso(Math.abs(batch.boardVariance))} ${batch.boardVariance > 0 ? "over" : "under"}.`;
 }
 
 export interface RevenueBatchDetail extends RevenueBatchSummary {

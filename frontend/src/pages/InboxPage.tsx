@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DataTable, type DataColumn } from "../components/DataTable";
 import { REQUEST_CATEGORY_LABELS } from "./MyRequestsPage";
-import { api, downloadFile, MANPOWER_REQUEST_TYPE_LABELS, NPC_SBU_OPTIONS, requestLineDisplay, SBU_OPTIONS, type AdditionalHeadcountRequest, type BudgetRequest, type DemoUser, type HeadcountReviewDecision, type InboxNotification, type InboxNotifications, type MobilePhoneBudgetRequest, type Office365AccountRequest, type ReviewDecision, type RevenueBatchSummary } from "../api/client";
+import { api, boardTieOutWarning, downloadFile, MANPOWER_REQUEST_TYPE_LABELS, NPC_SBU_OPTIONS, requestLineDisplay, SBU_OPTIONS, type AdditionalHeadcountRequest, type BudgetRequest, type DemoUser, type HeadcountReviewDecision, type InboxNotification, type InboxNotifications, type MobilePhoneBudgetRequest, type Office365AccountRequest, type ReviewDecision, type RevenueBatchSummary } from "../api/client";
 import { STAGE_LABELS, StatusBadge } from "../components/StatusBadge";
 import { SearchableSelect } from "../components/SearchableSelect";
 import { PageHeader } from "../components/PageHeader";
@@ -656,6 +656,11 @@ function RevenueBatchInboxSection() {
                 <div className="text-xs text-slate-500">
                   {b.rowCount} CC-GL row(s) · {peso(b.totalAmount)}
                 </div>
+                {boardTieOutWarning(b) && (
+                  <div className="mt-1 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-800">
+                    <span className="font-semibold">Warning:</span> {boardTieOutWarning(b)}
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <StatusBadge stage={b.currentStage} />

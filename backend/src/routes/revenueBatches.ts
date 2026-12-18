@@ -5,7 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import ExcelJS from "exceljs";
-import { RequestStage, RoleType, Sbu } from "@prisma/client";
+import { RequestStage, RequestStatus, RoleType, Sbu } from "@prisma/client";
 import { prisma } from "../prisma";
 import { asyncHandler } from "../asyncHandler";
 import { hasRole, hasSbuRole, requireAuth } from "../middleware/auth";
@@ -85,7 +85,11 @@ const uploadFieldsSchema = z.object({
   fiscalYear: z.coerce.number().int(),
 });
 
-async function assertBoardBudgetTiesOut(fiscalYear: number, sbu: Sbu, grandTotal: number) {
+// The SBU's Board-Approved Budget must be set before uploading, but uploads
+// no longer have to tie up with it: the SBU's combined Revenue across all
+// its Company uploads is compared instead, and a difference is flagged as a
+// warning to the uploader and the reviewers (sbuRevenueTieOut), not rejected.
+async function requireBoardBudget(fiscalYear: number, sbu: Sbu) {
   const board = await prisma.boardApprovedBudget.findFirst({
     where: { fiscalYear, requestCategory: "REVENUE", sbu },
     orderBy: { setAt: "desc" },
@@ -94,12 +98,6 @@ async function assertBoardBudgetTiesOut(fiscalYear: number, sbu: Sbu, grandTotal
     throw new HttpError(
       400,
       `The Budget Officer must set the ${fiscalYear} Board-Approved Budget for this SBU before Revenue requests can be created.`
-    );
-  }
-  if (Math.round(Math.abs(board.amount - grandTotal) * 100) / 100 > 0.01) {
-    throw new HttpError(
-      400,
-      `The template's total (₱${grandTotal.toLocaleString(undefined, { maximumFractionDigits: 0 })}) does not tie up with the ${fiscalYear} Board-Approved Budget for this SBU (₱${board.amount.toLocaleString(undefined, { maximumFractionDigits: 0 })}). Fix the template and re-upload.`
     );
   }
   return board;
@@ -167,7 +165,7 @@ revenueBatchesRouter.post(
     });
 
     const parsed = await parseRevenueTemplate(req.file.buffer);
-    const board = await assertBoardBudgetTiesOut(fiscalYear, sbu, parsed.grandTotal);
+    const board = await requireBoardBudget(fiscalYear, sbu);
 
     const fileName = `${crypto.randomUUID()}-${req.file.originalname}`;
     fs.writeFileSync(path.join(uploadDir, fileName), req.file.buffer);
@@ -212,7 +210,7 @@ revenueBatchesRouter.post(
     const company = await prisma.company.findUniqueOrThrow({ where: { id: batch.companyId } });
 
     const parsed = await parseRevenueTemplate(req.file.buffer);
-    const board = await assertBoardBudgetTiesOut(batch.fiscalYear, batch.sbu, parsed.grandTotal);
+    const board = await requireBoardBudget(batch.fiscalYear, batch.sbu);
 
     const fileName = `${crypto.randomUUID()}-${req.file.originalname}`;
     fs.writeFileSync(path.join(uploadDir, fileName), req.file.buffer);
@@ -258,6 +256,9 @@ async function batchSummary(batch: { id: string; fiscalYear: number; sbu: Sbu | 
     include: { expenseLineItem: true },
   });
   const company = batch.companyId ? await prisma.company.findUnique({ where: { id: batch.companyId } }) : null;
+  const totalAmount = rows.reduce((sum, r) => sum + r.proposedAmount, 0);
+  const status = rows[0]?.status ?? "CANCELLED";
+  const sbuTieOut = await sbuRevenueTieOut(batch.fiscalYear, batch.sbu, batch.boardApprovedAmountAtUpload, status);
   return {
     id: batch.id,
     fiscalYear: batch.fiscalYear,
@@ -265,12 +266,38 @@ async function batchSummary(batch: { id: string; fiscalYear: number; sbu: Sbu | 
     company: company ? { id: company.id, name: company.name, code: company.code } : null,
     sourceFileRef: batch.sourceFileRef,
     boardApprovedAmountAtUpload: batch.boardApprovedAmountAtUpload,
+    ...sbuTieOut,
     rowCount: rows.length,
-    totalAmount: rows.reduce((sum, r) => sum + r.proposedAmount, 0),
+    totalAmount,
     currentStage: rows[0]?.currentStage ?? RequestStage.CANCELLED,
-    status: rows[0]?.status ?? "CANCELLED",
+    status,
     createdAt: batch.createdAt,
   };
+}
+
+// Requests that no longer count toward an SBU's Revenue budget.
+const DROPPED_STATUSES: RequestStatus[] = [RequestStatus.CANCELLED, RequestStatus.REJECTED];
+
+// An SBU's Revenue is uploaded as one template per Company, so the
+// Board-Approved Budget is tied up against all of them together: every live
+// Revenue upload for the SBU and year, by anyone. boardVariance is that
+// combined total less the SBU's current Board-Approved Budget (0 when they
+// tie up), and null for a cancelled/rejected upload or an SBU with no
+// Board-Approved figure.
+async function sbuRevenueTieOut(fiscalYear: number, sbu: Sbu | null, boardAtUpload: number | null, status: string) {
+  const none = { sbuTotalAmount: null, sbuUploadCount: 0, boardApprovedAmount: null, boardVariance: null };
+  if (!sbu || DROPPED_STATUSES.includes(status as RequestStatus)) return none;
+  const live = { requestCategory: "REVENUE" as const, sbu, fiscalYear, bulkUploadBatchId: { not: null }, status: { notIn: DROPPED_STATUSES } };
+  const [sum, uploads, board] = await Promise.all([
+    prisma.budgetRequest.aggregate({ where: live, _sum: { proposedAmount: true } }),
+    prisma.budgetRequest.groupBy({ by: ["bulkUploadBatchId"], where: live }),
+    prisma.boardApprovedBudget.findFirst({ where: { fiscalYear, requestCategory: "REVENUE", sbu }, orderBy: { setAt: "desc" }, select: { amount: true } }),
+  ]);
+  const sbuTotalAmount = sum._sum.proposedAmount ?? 0;
+  const boardApprovedAmount = board?.amount ?? boardAtUpload;
+  if (boardApprovedAmount === null) return { ...none, sbuTotalAmount, sbuUploadCount: uploads.length };
+  const diff = sbuTotalAmount - boardApprovedAmount;
+  return { sbuTotalAmount, sbuUploadCount: uploads.length, boardApprovedAmount, boardVariance: Math.abs(diff) <= 0.01 ? 0 : diff };
 }
 
 async function loadBatchDetail(batchId: string) {
