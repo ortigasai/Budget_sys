@@ -5,6 +5,7 @@ import { api, SBU_OPTIONS } from "../api/client";
 import { SBU_CATEGORY_LABELS } from "../components/CompanyTotalsWidget";
 import { DataTable, type DataColumn } from "../components/DataTable";
 import { PageHeader } from "../components/PageHeader";
+import { SourceFileLink } from "../components/SourceFileLink";
 import { STAGE_LABELS, StatusBadge } from "../components/StatusBadge";
 import { useFiscalYear } from "../lib/fiscalCycle";
 
@@ -23,6 +24,8 @@ interface SbuRequestLine {
   currentStage: string;
   createdAt: string;
   requestedBy: string;
+  // The uploaded template this line came from - null when there's none, or this user may not open it.
+  bulkUploadBatch: { id: string; sourceFileRef: string } | null;
 }
 interface SbuTotalsRequests {
   fiscalYear: number;
@@ -45,7 +48,18 @@ const STATUS_TABS = [
 
 const COLUMNS: DataColumn<SbuRequestLine>[] = [
   { key: "sbu", label: "SBU", value: (r) => sbuLabel(r.sbu) },
-  { key: "ticket", label: "Ticket #", value: (r) => r.ticketNumber, className: "whitespace-nowrap text-slate-600" },
+  {
+    key: "ticket",
+    label: "Ticket #",
+    value: (r) => r.ticketNumber,
+    render: (r) => (
+      <>
+        {r.ticketNumber ?? "—"}
+        {r.bulkUploadBatch && <SourceFileLink batch={r.bulkUploadBatch} />}
+      </>
+    ),
+    className: "whitespace-nowrap text-slate-600",
+  },
   {
     key: "budgetCode",
     label: "Budget Code",
@@ -245,7 +259,7 @@ export function SbuTotalsRequestsPage() {
                 </div>
               }
             />
-            <p className="mt-2 text-[11px] leading-snug text-slate-500">Drafts, returned, disapproved and cancelled requests aren't counted. Click a Budget Code to open the request.</p>
+            <p className="mt-2 text-[11px] leading-snug text-slate-500">Drafts, returned, disapproved and cancelled requests aren't counted. Each line of an uploaded template is its own request; lines with the same Ticket # came from the same upload. Click a Budget Code to open the request.</p>
           </section>
         </>
       )}

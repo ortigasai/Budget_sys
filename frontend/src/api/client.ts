@@ -649,6 +649,8 @@ export interface BudgetRequest {
   // offer "Download source file" (GET /budget-requests/bulk-upload/:id/source-file).
   bulkUploadBatchId: string | null;
   bulkUploadBatch: { id: string; sourceFileRef: string } | null;
+  // Only set by GET /budget-requests/:id.
+  canDownloadSourceFile?: boolean;
 }
 
 const SBU_BATCH_CATEGORY_LABELS: Partial<Record<RequestCategory, string>> = {

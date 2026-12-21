@@ -17,6 +17,7 @@ import { buildSapUploadTemplate, SapTemplateError } from "../services/sapUploadT
 import { computeDepartmentalCap, POOL_CONSUMING_STAGES } from "../services/budgetCalcService";
 import { buildBoardApprovedPageReport, buildBoardCheckReport, NPC_UNCOUNTED_STAGES } from "../services/boardCheckReport";
 import { nextBudgetCode, nextTicketNumber, sbuBudgetCodePrefix } from "../lib/budgetCode";
+import { canAccessBulkUploadBatch } from "../lib/bulkUploadAccess";
 import { NPC_LOCATION_VALUES, NPC_SBU_OPTIONS, NPC_SBU_VALUES, npcSbuBudgetCodePrefix } from "../lib/npcSbu";
 import { resolveBudgetRequestPendingReviewers } from "../lib/pendingReviewers";
 import {
@@ -789,6 +790,9 @@ budgetRequestsRouter.get(
       where: { id: req.params.id },
       include: DETAIL_INCLUDE,
     });
+    const batch = request.bulkUploadBatchId
+      ? await prisma.bulkUploadBatch.findUnique({ where: { id: request.bulkUploadBatchId }, select: { id: true, uploadedById: true } })
+      : null;
     // Who a RETURN decision sent the request to - targetStage null means the
     // requestor (not: "not recorded"; RETURN rows logged before this field
     // existed also read null, and show as "Requestor" even if they actually
@@ -805,6 +809,8 @@ budgetRequestsRouter.get(
       reviewDecisions,
       canAct: userCanAct(req.user!, request),
       canCancel: userCanCancel(req.user!, request),
+      // Shows the "Download source file" link (an uploaded template's line).
+      canDownloadSourceFile: !!batch && (await canAccessBulkUploadBatch(req.user!, batch)),
       pendingReviewers: await resolveBudgetRequestPendingReviewers(request),
       nextStage: nextStageAfter(request, request.currentStage),
       previousStage: previousStageBefore(request, request.currentStage),

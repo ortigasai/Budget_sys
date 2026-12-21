@@ -9,6 +9,7 @@ import { getFiscalCycle } from "../lib/fiscalCycle";
 import { CORE_CENTRALIZED_DEPARTMENT_NAMES } from "../lib/coreDepartments";
 import { NPC_UNCOUNTED_STAGES } from "../services/boardCheckReport";
 import { NPC_SBU_OPTIONS } from "../lib/npcSbu";
+import { canAccessBulkUploadBatch } from "../lib/bulkUploadAccess";
 import { fetchCcGlOptions } from "../lib/pyBackendClient";
 
 export const dashboardRouter = Router();
@@ -191,6 +192,7 @@ dashboardRouter.get(
           currentStage: true,
           createdAt: true,
           createdBy: { select: { name: true } },
+          bulkUploadBatch: { select: { id: true, sourceFileRef: true, uploadedById: true } },
           expenseLineItem: { select: { name: true, costCenter: true, glAccount: true } },
         },
         orderBy: [{ sbu: "asc" }, { createdAt: "desc" }, { budgetCode: "asc" }],
@@ -200,11 +202,15 @@ dashboardRouter.get(
     ]);
     const ccName = new Map(costCenters.map((c) => [c.code, c.name]));
     const glName = new Map(glAccounts.map((g) => [g.code, g.name]));
+    // "Download source file" only shows on lines whose upload this user may open.
+    const uploads = new Map(requests.flatMap((r) => (r.bulkUploadBatch ? [[r.bulkUploadBatch.id, r.bulkUploadBatch] as const] : [])));
+    const downloadable = new Set<string>();
+    for (const upload of uploads.values()) if (await canAccessBulkUploadBatch(req.user!, upload)) downloadable.add(upload.id);
     res.json({
       fiscalYear,
       category,
       boardApproved: [...latestBoardApprovedPerSbu(history, category)].map(([sbu, amount]) => ({ sbu: sbu || null, amount })),
-      requests: requests.map(({ createdBy, expenseLineItem, ...r }) => {
+      requests: requests.map(({ createdBy, expenseLineItem, bulkUploadBatch, ...r }) => {
         const costCenter = r.costCenter || expenseLineItem?.costCenter || null;
         const glAccount = r.glAccount || expenseLineItem?.glAccount || null;
         return {
@@ -215,6 +221,7 @@ dashboardRouter.get(
           glAccountName: glAccount ? glName.get(glAccount) ?? null : null,
           lineItem: expenseLineItem?.name ?? null,
           requestedBy: createdBy.name,
+          bulkUploadBatch: bulkUploadBatch && downloadable.has(bulkUploadBatch.id) ? { id: bulkUploadBatch.id, sourceFileRef: bulkUploadBatch.sourceFileRef } : null,
         };
       }),
     });

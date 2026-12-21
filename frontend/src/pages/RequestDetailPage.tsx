@@ -5,6 +5,8 @@ import { api, requestLineDisplay, type BudgetRequest, type DemoUser } from "../a
 import { ApproverPicker } from "../components/ApproverPicker";
 import { RequestBudgetSummary } from "../components/RequestBudgetSummary";
 import { SearchableSelect } from "../components/SearchableSelect";
+import { SourceFileLink } from "../components/SourceFileLink";
+import { sourceFileName } from "../lib/sourceFileName";
 import { StatusBadge, STAGE_LABELS } from "../components/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { SectionLabel } from "../components/TabBar";
@@ -303,6 +305,14 @@ export function RequestDetailPage() {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {request.bulkUploadBatch && request.canDownloadSourceFile && (
+        <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm shadow-sm">
+          <SectionLabel>Uploaded Template</SectionLabel>
+          <div className="text-slate-600">{sourceFileName(request.bulkUploadBatch.sourceFileRef)}</div>
+          <SourceFileLink batch={request.bulkUploadBatch} />
         </div>
       )}
 
