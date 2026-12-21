@@ -490,7 +490,7 @@ export async function finalizeAtStep5(requestId: string, userId: string) {
 // of the uploaded template - see routes/revenueBatches.ts), and every row in
 // a batch always shares one currentStage: every mutation below acts on the
 // whole batch atomically via updateMany, never on an individual row, so
-// sibling rows can never drift apart. Its own 4-stage chain (SBU-role-based,
+// sibling rows can never drift apart. Its own 3-stage chain (SBU-role-based,
 // no Department Head step) - see the RequestStage enum comment in
 // schema.prisma for why this can't reuse the shared BCA_HEAD_REVIEW/
 // BUDGET_OFFICER_REVIEW values GAE/DOE/NPC use.
@@ -537,12 +537,18 @@ export async function submitRevenueBatch(batchId: string) {
   return revenueBatchRows(batchId);
 }
 
-/** Revenue's stages for this batch, minus the BU Finance stages its requestor skips. */
+/**
+ * Revenue's stages for this batch, minus the BU Finance stages its requestor
+ * skips. The Budget Officer's approval is the final one: BC&A Head Review was
+ * removed, and only stays for a batch already waiting there (`keep`), so it
+ * can still be approved or returned.
+ */
 function revenueStageOrder(r: { skipSfValidation: boolean; skipSfHeadReview: boolean }, keep?: RequestStage): RequestStage[] {
   return REVENUE_STAGE_ORDER.filter(
     (s) =>
       s === keep ||
-      !((s === RequestStage.REVENUE_BU_FINANCE_OFFICER_REVIEW && r.skipSfValidation) || (s === RequestStage.REVENUE_BU_FINANCE_HEAD_REVIEW && r.skipSfHeadReview))
+      !(s === RequestStage.REVENUE_BCA_HEAD_REVIEW ||
+        (s === RequestStage.REVENUE_BU_FINANCE_OFFICER_REVIEW && r.skipSfValidation) || (s === RequestStage.REVENUE_BU_FINANCE_HEAD_REVIEW && r.skipSfHeadReview))
   );
 }
 
@@ -575,9 +581,9 @@ export async function revenueBatchDecision(
 
   const isLastStage = stageIndex === order.length - 1;
 
-  // Note 11: the batch's terminal approval (REVENUE_BCA_HEAD_REVIEW) is
+  // Note 11: the batch's terminal approval (Budget Officer Review) is
   // Revenue's "one click" finalize & upload - no separate button, since this
-  // was already the only terminal action in its 4-stage chain. Same
+  // was already the only terminal action in its chain. Same
   // mock-SAP-adapter-per-line + FinalizedBudgetLine-per-row shape as
   // finalizeAtStep5 above, just batched across every row at once.
   if (isLastStage) {

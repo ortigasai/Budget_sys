@@ -323,7 +323,7 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
             <li>Download the template and fill in one row per Cost Center and GL Account, with the amount for each month.</li>
             <li>Upload the completed template. The batch shows below once it's in.</li>
             <li>Check the rows, then Submit for Approval. Use Override File to replace the upload while it's still a draft.</li>
-            <li>It goes to BU Finance, then the Budget Officer and BC&amp;A Head. Any rows that fail the Board-Approved Budget check are listed with the reason.</li>
+            <li>It goes to BU Finance, then the Budget Officer for final approval. Any rows that fail the Board-Approved Budget check are listed with the reason.</li>
           </ol>
         </div>
       </div>

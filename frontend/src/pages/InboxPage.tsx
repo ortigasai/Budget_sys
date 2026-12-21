@@ -683,7 +683,7 @@ function RevenueBatchInboxSection() {
                 {error && <div className="text-red-700">{error}</div>}
                 <div className="flex gap-2">
                   <button onClick={() => decide.mutate({ batch: b, decision: "APPROVE" })} disabled={decide.isPending} className="rounded bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50">
-                    Approve
+                    {b.currentStage === "REVENUE_BUDGET_OFFICER_REVIEW" ? "Approve & Finalize" : "Approve"}
                   </button>
                   <button onClick={() => decide.mutate({ batch: b, decision: "RETURN" })} disabled={decide.isPending || !comment.trim()} className="rounded bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50">
                     Return
