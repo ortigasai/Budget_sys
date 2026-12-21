@@ -20,6 +20,17 @@ const BUDGET_STAGE_ROLE: Partial<Record<RequestStage, RoleType>> = {
   [RequestStage.BUDGET_OFFICER_VALIDATION]: RoleType.BUDGET_OFFICER,
   [RequestStage.BUDGET_OFFICER_ROUTING]: RoleType.BUDGET_OFFICER,
   [RequestStage.BUDGET_OFFICER_REVIEW]: RoleType.BUDGET_OFFICER,
+  [RequestStage.REVENUE_BUDGET_OFFICER_REVIEW]: RoleType.BUDGET_OFFICER,
+  [RequestStage.REVENUE_BCA_HEAD_REVIEW]: RoleType.BCA_HEAD,
+};
+// SBU Finance stages, held by role within the request's SBU: Validation is for
+// the SBU Finance Reviewers, Head Review for the SBU Finance Heads. Revenue has
+// its own two (same roles - see revenueBatches.ts's decision routes).
+const SBU_STAGE_ROLE: Partial<Record<RequestStage, RoleType>> = {
+  [RequestStage.SF_VALIDATION]: RoleType.BU_FINANCE_OFFICER,
+  [RequestStage.SF_HEAD_REVIEW]: RoleType.BU_FINANCE_HEAD,
+  [RequestStage.REVENUE_BU_FINANCE_OFFICER_REVIEW]: RoleType.BU_FINANCE_OFFICER,
+  [RequestStage.REVENUE_BU_FINANCE_HEAD_REVIEW]: RoleType.BU_FINANCE_HEAD,
 };
 const DEPARTMENT_SCOPED_ROLES = new Set<RoleType>([RoleType.DEPARTMENT_HEAD]);
 const OWNER_DEPARTMENT_SCOPED_ROLES = new Set<RoleType>([
@@ -87,15 +98,14 @@ export async function resolveBudgetRequestPendingReviewers(
     const u = await prisma.user.findUnique({ where: { id: lineItemPerson }, select: { name: true } });
     if (u) return [u.name];
   }
-  if (stage === RequestStage.SF_VALIDATION || stage === RequestStage.SF_HEAD_REVIEW) {
+  const sbuRole = SBU_STAGE_ROLE[stage];
+  if (sbuRole) {
     const sbu = requestSbu({ sbu: request.sbu ?? null, npcSbu: request.npcSbu ?? null });
     if (stage === RequestStage.SF_VALIDATION && isNpcCorporate(request.requestCategory, sbu)) {
       const u = await prisma.user.findUnique({ where: { email: NPC_CORPORATE_FINANCE_REVIEWER_EMAIL }, select: { name: true } });
       return u ? [u.name] : [];
     }
-    // SBU Finance Validation is for the SBU Finance Reviewers; SBU Finance Head Review is for the SBU Finance Heads.
-    const roles = stage === RequestStage.SF_HEAD_REVIEW ? [RoleType.BU_FINANCE_HEAD] : [RoleType.BU_FINANCE_OFFICER];
-    const rows = await prisma.sbuRoleAssignment.findMany({ where: { roleType: { in: roles }, ...(sbu ? { sbu } : {}) }, include: { user: true } });
+    const rows = await prisma.sbuRoleAssignment.findMany({ where: { roleType: sbuRole, ...(sbu ? { sbu } : {}) }, include: { user: true } });
     return [...new Set(rows.map((r) => r.user.name))];
   }
   const roleType = BUDGET_STAGE_ROLE[stage];

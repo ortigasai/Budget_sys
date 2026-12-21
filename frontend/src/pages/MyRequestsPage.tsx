@@ -707,7 +707,10 @@ function RequestsSection({
                       <td className="px-4 py-2 text-right font-medium text-slate-700">{amount(row.data.totalAmount)}</td>
                       <td className="px-4 py-2 text-right text-slate-400">N/A</td>
                       <td className="px-4 py-2 text-right text-slate-400">N/A</td>
-                      <td className="px-4 py-2">{REVENUE_STAGE_LABELS[row.data.currentStage] ?? row.data.currentStage}</td>
+                      <td className="px-4 py-2">
+                        {REVENUE_STAGE_LABELS[row.data.currentStage] ?? row.data.currentStage}
+                        <PendingReviewers names={row.data.pendingReviewers} />
+                      </td>
                     </>
                   ) : (
                     (() => {

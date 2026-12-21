@@ -797,6 +797,8 @@ export interface RevenueBatchSummary {
   totalAmount: number;
   currentStage: string;
   status: string;
+  // Who the current stage is waiting on; empty for a draft or a closed upload.
+  pendingReviewers: string[];
   createdAt: string;
 }
 

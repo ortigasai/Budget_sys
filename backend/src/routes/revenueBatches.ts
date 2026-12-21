@@ -12,6 +12,7 @@ import { hasRole, hasSbuRole, requireAuth } from "../middleware/auth";
 import { HttpError } from "../httpError";
 import { assertSfSbu } from "../lib/groupScope";
 import { findRepeatedUploadLines } from "../lib/repeatedUploadLines";
+import { resolveBudgetRequestPendingReviewers } from "../lib/pendingReviewers";
 import { parseRevenueTemplate } from "../lib/revenueTemplate";
 import { fetchCcGlOptions } from "../lib/pyBackendClient";
 import { nextTicketNumber } from "../lib/budgetCode";
@@ -272,6 +273,8 @@ async function batchSummary(batch: { id: string; fiscalYear: number; sbu: Sbu | 
     totalAmount,
     currentStage: rows[0]?.currentStage ?? RequestStage.CANCELLED,
     status,
+    // Every row is at the same stage, so the first one speaks for the upload.
+    pendingReviewers: rows[0] ? await resolveBudgetRequestPendingReviewers(rows[0]) : [],
     createdAt: batch.createdAt,
   };
 }
