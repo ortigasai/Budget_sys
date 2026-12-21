@@ -221,7 +221,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
                 </div>
                 <div className="mt-2 text-sm text-slate-600">
                   Board-Approved <span className="font-semibold text-slate-800">{boardApproved === null ? "not set" : peso(boardApproved)}</span>
-                  {boardApproved !== null && (() => { const variance = boardApproved - activeBatch.totalAmount; return (<> · Variance <span className={`font-semibold ${variance < 0 ? "text-red-700" : "text-emerald-700"}`}>{variance < 0 ? `over by ${peso(-variance)}` : `under by ${peso(variance)}`}</span></>); })()}
+                  {boardApproved !== null && (() => { const variance = boardApproved - activeBatch.totalAmount; if (Math.abs(variance) < 1) return (<> · <span className="font-semibold text-emerald-700">Ties up</span></>); return (<> · Variance <span className={`font-semibold ${variance < 0 ? "text-red-700" : "text-emerald-700"}`}>{variance < 0 ? `over by ${peso(-variance)}` : `under by ${peso(variance)}`}</span></>); })()}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">

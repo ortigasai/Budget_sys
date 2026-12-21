@@ -278,6 +278,10 @@ async function batchSummary(batch: { id: string; fiscalYear: number; sbu: Sbu | 
 // Requests that no longer count toward an SBU's Revenue budget.
 const DROPPED_STATUSES: RequestStatus[] = [RequestStatus.CANCELLED, RequestStatus.REJECTED];
 
+// Amounts are shown in whole pesos, so a difference of less than 1 peso
+// (centavos left over from the template's formulas) still ties up.
+const TIE_UP_TOLERANCE = 1;
+
 // An SBU's Revenue is uploaded as one template per Company, so the
 // Board-Approved Budget is tied up against all of them together: every live
 // Revenue upload for the SBU and year, by anyone. boardVariance is that
@@ -297,7 +301,7 @@ async function sbuRevenueTieOut(fiscalYear: number, sbu: Sbu | null, boardAtUplo
   const boardApprovedAmount = board?.amount ?? boardAtUpload;
   if (boardApprovedAmount === null) return { ...none, sbuTotalAmount, sbuUploadCount: uploads.length };
   const diff = sbuTotalAmount - boardApprovedAmount;
-  return { sbuTotalAmount, sbuUploadCount: uploads.length, boardApprovedAmount, boardVariance: Math.abs(diff) <= 0.01 ? 0 : diff };
+  return { sbuTotalAmount, sbuUploadCount: uploads.length, boardApprovedAmount, boardVariance: Math.abs(diff) < TIE_UP_TOLERANCE ? 0 : diff };
 }
 
 async function loadBatchDetail(batchId: string) {
