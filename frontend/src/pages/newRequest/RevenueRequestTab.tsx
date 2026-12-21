@@ -5,6 +5,7 @@ import { useAuth } from "../../context/AuthContext";
 import { sfSbus } from "../../lib/groupScope";
 import { api, boardTieOutWarning, downloadFile, downloadErrorMessage, SBU_OPTIONS, type Company, type RevenueBatchDetail, type Sbu } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
+import { RepeatedLinesWarning } from "../../components/RepeatedLinesWarning";
 import { SectionLabel } from "../../components/TabBar";
 import { useFiscalYear } from "../../lib/fiscalCycle";
 import { startUpload, useUploadTaskBySlot } from "../../lib/uploadManager";
@@ -270,6 +271,7 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
               </div>
             </div>
             {error && <div className="mt-3 rounded bg-red-50 p-2 text-sm text-red-700">{error}</div>}
+            <RepeatedLinesWarning repeated={activeBatch.repeatedLines} rowCount={activeBatch.rowCount} submitted={!isDraft} howToCancel="ask the current reviewer to return the extra upload, then cancel it." />
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white shadow-sm">

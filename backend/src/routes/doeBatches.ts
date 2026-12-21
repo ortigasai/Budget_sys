@@ -15,6 +15,7 @@ import { getFiscalCycle } from "../lib/fiscalCycle";
 import { nextBudgetCode, nextTicketNumber, sbuBudgetCodePrefix } from "../lib/budgetCode";
 import { sbuBatchCategoryLabel } from "../lib/sbuBatchCategories";
 import { CONSO_ONLY_CATEGORIES, CONSO_TEAM_NAMES, isConsoTeamMember } from "../lib/consoTeam";
+import { findRepeatedUploadLines } from "../lib/repeatedUploadLines";
 import { parseRevenueTemplate, type RevenueTemplateRow } from "../lib/revenueTemplate";
 
 // DOE's own "Upload Template" flow - same draft-first, review-as-one-batch
@@ -269,6 +270,8 @@ async function loadBatchDetail(batchId: string) {
     currentStage: rows[0]?.currentStage ?? RequestStage.CANCELLED,
     status: rows[0]?.status ?? "CANCELLED",
     createdAt: batch.createdAt,
+    // Lines another upload already sent for review - not checked once this one is cancelled.
+    repeatedLines: await findRepeatedUploadLines(batch, category, rows.filter((r) => r.currentStage !== RequestStage.CANCELLED && r.currentStage !== RequestStage.REJECTED)),
     validationErrors: (batch.validationErrors as { row: number; error: string }[] | null) ?? [],
     rows: rows.map((r) => ({
       id: r.id,

@@ -11,6 +11,7 @@ import { asyncHandler } from "../asyncHandler";
 import { hasRole, hasSbuRole, requireAuth } from "../middleware/auth";
 import { HttpError } from "../httpError";
 import { assertSfSbu } from "../lib/groupScope";
+import { findRepeatedUploadLines } from "../lib/repeatedUploadLines";
 import { parseRevenueTemplate } from "../lib/revenueTemplate";
 import { fetchCcGlOptions } from "../lib/pyBackendClient";
 import { nextTicketNumber } from "../lib/budgetCode";
@@ -325,6 +326,14 @@ async function loadBatchDetail(batchId: string) {
   return {
     ...summary,
     uploadedByName: batch.uploadedBy.name,
+    // Lines another upload already sent for review - not checked once this one is cancelled.
+    repeatedLines: await findRepeatedUploadLines(
+      batch,
+      "REVENUE",
+      DROPPED_STATUSES.includes(summary.status as RequestStatus)
+        ? []
+        : rows.map((r) => ({ costCenter: r.expenseLineItem!.costCenter, glAccount: r.expenseLineItem!.glAccount, proposedAmount: r.proposedAmount }))
+    ),
     rows: rows.map((r) => ({
       id: r.id,
       costCenter: r.expenseLineItem!.costCenter,

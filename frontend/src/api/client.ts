@@ -814,7 +814,16 @@ export function boardTieOutWarning(batch: Pick<RevenueBatchSummary, "boardVarian
   return `${combined} does not tie up with the ${batch.fiscalYear} Board-Approved Budget for ${sbu} (${peso(batch.boardApprovedAmount)}) — ${peso(Math.abs(batch.boardVariance))} ${batch.boardVariance > 0 ? "over" : "under"}.`;
 }
 
+// An SBU template upload's lines (Cost Center + GL Account) that another
+// upload already sent for review; null when there are none.
+export interface RepeatedUploadLines {
+  lines: number;
+  sameAmountLines: number;
+  uploads: { ticketNumber: string | null; uploadedBy: string; lines: number; amount: number }[];
+}
+
 export interface RevenueBatchDetail extends RevenueBatchSummary {
+  repeatedLines: RepeatedUploadLines | null;
   uploadedByName: string;
   rows: RevenueBatchRow[];
   reviewDecisions: RevenueReviewDecision[];
@@ -845,6 +854,7 @@ export interface DoeBatchDetail {
   rowCount: number;
   // Rows never submitted: rowCount for a draft, 0 once all are in review.
   unsubmittedCount: number;
+  repeatedLines: RepeatedUploadLines | null;
   totalAmount: number;
   currentStage: string;
   status: string;

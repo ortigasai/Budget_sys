@@ -6,6 +6,7 @@ import { sfSbus } from "../../lib/groupScope";
 import { api, downloadFile, downloadErrorMessage, SBU_OPTIONS, type DoeBatchDetail, type RequestCategory, type Sbu } from "../../api/client";
 import { PageHeader } from "../../components/PageHeader";
 import { SectionLabel } from "../../components/TabBar";
+import { RepeatedLinesWarning } from "../../components/RepeatedLinesWarning";
 import { StatusBadge } from "../../components/StatusBadge";
 import { useFiscalYear } from "../../lib/fiscalCycle";
 import { startUpload, useUploadTaskBySlot } from "../../lib/uploadManager";
@@ -251,6 +252,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
               </div>
             </div>
             {error && <div className="mt-3 rounded bg-red-50 p-2 text-sm text-red-700">{error}</div>}
+            <RepeatedLinesWarning repeated={activeBatch.repeatedLines} rowCount={activeBatch.rowCount} submitted={activeBatch.unsubmittedCount === 0} howToCancel="cancel the extra upload in My Requests." />
             {activeBatch.validationErrors.length > 0 && (
               <div className="mt-3 rounded bg-amber-50 p-2 text-sm text-amber-800">
                 {activeBatch.validationErrors.length} row(s) in the uploaded file were skipped:
