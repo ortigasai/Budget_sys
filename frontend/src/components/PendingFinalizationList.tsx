@@ -197,7 +197,8 @@ export function PendingFinalizationList({ requests, canEdit }: { requests: Budge
                                   onClick={() => {
                                     const opening = returning !== r.id;
                                     setReturning(opening ? r.id : null);
-                                    if (opening) setTargetStage(r.returnTargets?.[0] ?? "");
+                                    // No earlier stage (its requestor skipped them all): Requestor is the only choice.
+                                    if (opening) setTargetStage(r.returnTargets?.[0] ?? "REQUESTOR");
                                   }}
                                   className="rounded-md border border-slate-300 px-2 py-1 text-xs hover:bg-slate-100"
                                 >
