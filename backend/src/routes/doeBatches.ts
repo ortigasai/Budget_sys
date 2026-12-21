@@ -4,7 +4,7 @@ import multer from "multer";
 import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
-import { RequestCategory, RequestStage, Sbu } from "@prisma/client";
+import { RequestCategory, RequestStage, RequestStatus, Sbu } from "@prisma/client";
 import { prisma } from "../prisma";
 import { asyncHandler } from "../asyncHandler";
 import { requireAuth } from "../middleware/auth";
@@ -190,10 +190,19 @@ router.post(
     if (batch.uploadedById !== req.user!.id) {
       throw new HttpError(403, "You can only submit your own requests.");
     }
-    const rows = await prisma.budgetRequest.findMany({ where: { bulkUploadBatchId: batch.id } });
+    const rows = await prisma.budgetRequest.findMany({ where: { bulkUploadBatchId: batch.id }, orderBy: { createdAt: "asc" } });
     if (rows.length === 0) throw new HttpError(404, "Batch has no rows.");
-    if (!rows.every((r) => r.currentStage === RequestStage.DRAFT)) {
+    // Rows are submitted one by one, so a Submit that stopped partway leaves
+    // some still never submitted - submitting again finishes those. (A row a
+    // reviewer returned is DRAFT too, but it's fixed and resubmitted on its own.)
+    const toSubmit = rows.every((r) => r.currentStage === RequestStage.DRAFT) ? rows : rows.filter(isNeverSubmitted);
+    if (toSubmit.length === 0) {
       throw new HttpError(409, "This batch has already been submitted.");
+    }
+    // Checked on the whole upload before any row moves - single lines may be
+    // zero or negative (see submitRequest).
+    if (rows.reduce((sum, r) => sum + r.proposedAmount, 0) <= 0) {
+      throw new HttpError(400, "The uploaded template's total amount must be greater than 0 to submit.");
     }
 
     // Each row travels DOE's normal review chain independently from here on
@@ -203,7 +212,7 @@ router.post(
     // screen) is left in DRAFT for the requestor to finish manually rather
     // than failing the whole batch.
     const submitErrors: { row: string; error: string }[] = [];
-    for (const row of rows) {
+    for (const row of toSubmit) {
       try {
         await submitRequest(row.id);
       } catch (err) {
@@ -238,6 +247,8 @@ router.post(
   })
 );
 
+const isNeverSubmitted = (r: { currentStage: RequestStage; status: RequestStatus }) => r.currentStage === RequestStage.DRAFT && r.status === RequestStatus.DRAFT;
+
 async function loadBatchDetail(batchId: string) {
   const batch = await prisma.bulkUploadBatch.findUniqueOrThrow({ where: { id: batchId } });
   const rows = await prisma.budgetRequest.findMany({
@@ -252,6 +263,8 @@ async function loadBatchDetail(batchId: string) {
     company: company ? { id: company.id, name: company.name, code: company.code } : null,
     sourceFileRef: batch.sourceFileRef,
     rowCount: rows.length,
+    // Less than rowCount but not 0: the upload was only partly submitted.
+    unsubmittedCount: rows.filter(isNeverSubmitted).length,
     totalAmount: rows.reduce((sum, r) => sum + r.proposedAmount, 0),
     currentStage: rows[0]?.currentStage ?? RequestStage.CANCELLED,
     status: rows[0]?.status ?? "CANCELLED",

@@ -48,7 +48,8 @@ export async function buildSapUploadTemplate(req: SapTemplateRequest): Promise<{
     const row = totals.get(key) ?? { code: line.costCenter, gl: line.glAccount, months: Array(12).fill(0) as number[] };
     const monthly = (line.budgetRequest.monthlyAmounts as unknown as number[]) ?? [];
     // Finalized amount = proposed minus the budget cut, so scale the monthly amounts to match.
-    const factor = line.budgetRequest.proposedAmount ? line.amount / line.budgetRequest.proposedAmount : 0;
+    // A line whose months net to 0 has nothing to cut - its months go through as entered.
+    const factor = line.budgetRequest.proposedAmount ? line.amount / line.budgetRequest.proposedAmount : 1;
     for (let i = 0; i < 12; i++) row.months[i] += (Number(monthly[i]) || 0) * factor;
     totals.set(key, row);
   }

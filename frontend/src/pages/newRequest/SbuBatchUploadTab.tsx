@@ -88,7 +88,12 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
       queryClient.invalidateQueries({ queryKey: [apiPath, "mine"] });
       queryClient.invalidateQueries({ queryKey: ["my-requests"] });
     },
-    onError: (err: any) => setError(err.response?.data?.error ?? "Failed to submit."),
+    onError: (err: any) => {
+      setError(err.response?.data?.error ?? "Failed to submit.");
+      // Rows before the one that failed may have gone through.
+      refetchActive();
+      queryClient.invalidateQueries({ queryKey: ["my-requests"] });
+    },
   });
 
   const cancelMutation = useMutation({
@@ -117,7 +122,9 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
   const consoOnly = CONSO_ONLY_CATEGORIES.includes(category);
   const blocked = consoOnly && !isConsoTeamMember(authUser);
   const canUpload = !!sbu && !blocked;
-  const isDraft = activeBatch?.currentStage === "DRAFT";
+  const isDraft = activeBatch?.currentStage === "DRAFT" && activeBatch.rows.every((r) => r.currentStage === "DRAFT");
+  // A Submit that stopped partway: some rows are in review, these aren't yet.
+  const leftToSubmit = activeBatch && !isDraft ? activeBatch.unsubmittedCount : 0;
   const [frozenHeaderEl, setFrozenHeaderEl] = useState<HTMLDivElement | null>(null);
   const [frozenHeaderHeight, setFrozenHeaderHeight] = useState(0);
   useLayoutEffect(() => {
@@ -258,7 +265,20 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
             )}
           </div>
 
-          {!isDraft && (
+          {leftToSubmit > 0 && submitErrors.length === 0 && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
+              <span>
+                <span className="font-semibold">
+                  {leftToSubmit.toLocaleString()} of {activeBatch.rowCount.toLocaleString()} requests
+                </span>{" "}
+                in this upload haven't been submitted yet. The others are already in review.
+              </span>
+              <button onClick={() => submitMutation.mutate()} disabled={submitMutation.isPending} className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-50">
+                {submitMutation.isPending ? "Submitting…" : "Submit the Rest"}
+              </button>
+            </div>
+          )}
+          {!isDraft && leftToSubmit === 0 && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
               Submitted — every request below is now tracked individually in <span className="font-semibold">My Requests</span>, going through the same review chain a manually-created request of this category would.
             </div>

@@ -83,7 +83,11 @@ export async function submitRequest(requestId: string) {
   // An expense that isn't in the standard list only needs its name - it goes
   // to the Budget Officer, who sets it up (see approvalChain.ts's chainFor).
   const customGae = isCustomGaeRequest(request);
-  if (request.proposedAmount <= 0 && !customGae) {
+  // A line of an uploaded SBU template may be zero or negative (an unused
+  // account, a credit): it's the upload's total that has to be greater than 0
+  // (checked by the batch Submit, doeBatches.ts) - same rule as Revenue.
+  const sbuUploadLine = !!request.bulkUploadBatchId && SBU_BATCH_CATEGORIES.includes(request.requestCategory);
+  if (request.proposedAmount <= 0 && !customGae && !sbuUploadLine) {
     const { targetCalendarYear } = await getFiscalCycle();
     throw new HttpError(400, `${targetCalendarYear} Proposed Amount must be greater than 0 to submit.`);
   }
@@ -344,7 +348,7 @@ export async function applyBudgetCut(requestId: string, userId: string, cutAmoun
   });
   requireStage(request.currentStage, RequestStage.BUDGET_OFFICER_REVIEW);
   await assertDueDateNotPassed(DueDateStage.BCA_AND_FINALIZATION);
-  if (cutAmount < 0 || cutAmount > request.proposedAmount) {
+  if (cutAmount < 0 || cutAmount > Math.max(0, request.proposedAmount)) {
     throw new HttpError(400, "Budget cut must be between 0 and the proposed amount.");
   }
 

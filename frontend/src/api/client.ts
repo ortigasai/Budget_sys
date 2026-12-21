@@ -843,6 +843,8 @@ export interface DoeBatchDetail {
   company: { id: string; name: string; code: string } | null;
   sourceFileRef: string;
   rowCount: number;
+  // Rows never submitted: rowCount for a draft, 0 once all are in review.
+  unsubmittedCount: number;
   totalAmount: number;
   currentStage: string;
   status: string;
