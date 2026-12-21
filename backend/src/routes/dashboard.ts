@@ -254,7 +254,13 @@ dashboardRouter.get(
 );
 
 export async function buildTotalPortalRequestsWorkbook(fiscalYear: number, category: TotalsCategory = "GAE") {
-  const groups = await totalPortalRequestGroups(fiscalYear, category);
+  const [groups, { costCenters, glAccounts }] = await Promise.all([
+    totalPortalRequestGroups(fiscalYear, category),
+    // Names only - if the master list can't be read, the codes still export.
+    fetchCcGlOptions().catch(() => ({ costCenters: [], glAccounts: [] }) as Awaited<ReturnType<typeof fetchCcGlOptions>>),
+  ]);
+  const ccName = new Map(costCenters.map((c) => [c.code, c.name]));
+  const glName = new Map(glAccounts.map((g) => [g.code, g.name]));
   const isNpc = category === "NPC";
   const groupLabel = isNpc ? "NPC SBU" : "Owning (Centralized) Department";
   const money = "#,##0;(#,##0);-";
@@ -288,9 +294,12 @@ export async function buildTotalPortalRequestsWorkbook(fiscalYear: number, categ
   const header = [
     groupLabel,
     "Ticket #",
-    ...(isNpc ? ["Budget Code", "Project Title", "Location"] : ["Expense Category", "Expense Line Item"]),
+    "Budget Code",
+    ...(isNpc ? ["Project Title", "Location"] : ["Expense Category", "Expense Line Item"]),
     "GL Account",
+    "GL Account Name",
     "Cost Center",
+    "Cost Center Name",
     "Originating Department",
     "Requested By",
     "Stage",
@@ -306,14 +315,19 @@ export async function buildTotalPortalRequestsWorkbook(fiscalYear: number, categ
     for (const r of g.requests) {
       const monthly = Array.isArray(r.monthlyAmounts) ? (r.monthlyAmounts as number[]) : [];
       const net = r.proposedAmount - r.budgetCutAmount;
+      const glAccount = r.glAccount || r.expenseLineItem?.glAccount || "";
+      const costCenter = r.costCenter || r.expenseLineItem?.costCenter || "";
       sheet.addRow([
         g.department.name,
         r.ticketNumber ?? "",
+        r.budgetCode ?? r.expenseLineItem?.budgetCode ?? "",
         ...(isNpc
-          ? [r.budgetCode ?? r.expenseLineItem?.budgetCode ?? "", r.projectTitle ?? r.expenseLineItem?.name ?? "", r.npcLocation ?? ""]
+          ? [r.projectTitle ?? r.expenseLineItem?.name ?? "", r.npcLocation ?? ""]
           : [r.expenseLineItem?.category ?? "", r.expenseLineItem?.name ?? ""]),
-        r.glAccount || r.expenseLineItem?.glAccount || "",
-        r.costCenter || r.expenseLineItem?.costCenter || "",
+        glAccount,
+        glName.get(glAccount) ?? "",
+        costCenter,
+        ccName.get(costCenter) ?? "",
         r.department.name,
         r.createdBy.name,
         STAGE_LABELS[r.currentStage] ?? r.currentStage,
@@ -327,8 +341,8 @@ export async function buildTotalPortalRequestsWorkbook(fiscalYear: number, categ
     }
   }
   const firstMoneyCol = header.indexOf("Jan") + 1;
-  const textWidths = isNpc ? [22, 16, 16, 36, 16] : [32, 16, 26, 32];
-  const widths = [...textWidths, 12, 12, 28, 28, 26, ...MONTHS.map(() => 12), 16, 13, 16, 60, 14];
+  const textWidths = isNpc ? [22, 16, 16, 36, 16] : [32, 16, 16, 26, 32];
+  const widths = [...textWidths, 12, 32, 12, 32, 28, 28, 26, ...MONTHS.map(() => 12), 16, 13, 16, 60, 14];
   widths.forEach((w, i) => (sheet.getColumn(i + 1).width = w));
   for (let c = firstMoneyCol; c < firstMoneyCol + MONTHS.length + 3; c++) sheet.getColumn(c).numFmt = money;
   sheet.getColumn(header.length).numFmt = "yyyy-mm-dd";
