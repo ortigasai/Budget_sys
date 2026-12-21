@@ -49,7 +49,7 @@ export interface ChainRequest {
   // The line item's owning department has a 2nd Centralized Department Head
   // (set at submission) - adds CENTRALIZED_HEAD_2_REVIEW after the first.
   centralizedHead2Review: boolean;
-  // SBU-batch categories: the requestor is the SBU's Finance Officer / Finance
+  // SBU-batch categories and NPC: the requestor is the SBU's Finance Officer / Finance
   // Head (set at submission - see sfSelfSkips), so those stages are skipped.
   skipSfValidation: boolean;
   skipSfHeadReview: boolean;
@@ -135,7 +135,12 @@ export function chainFor(r: ChainRequest, opts: { keep?: RequestStage } = {}): R
     // Per the revised "Budgeting System_Approval Workflow": Budget Officer
     // validates before SBU Finance, then routes the request on (no BCA, no
     // SBU or Division Head) after SBU Finance Head Review.
-    return [S.DEPT_HEAD_REVIEW, S.BUDGET_OFFICER_VALIDATION, S.SF_VALIDATION, S.SF_HEAD_REVIEW, S.BUDGET_OFFICER_ROUTING, S.BUDGET_OFFICER_REVIEW];
+    // No self-approval at the SBU Finance stages, same as the SBU uploads above.
+    const chain: RequestStage[] = [S.DEPT_HEAD_REVIEW, S.BUDGET_OFFICER_VALIDATION];
+    if (opts.keep === S.SF_VALIDATION || !r.skipSfValidation) chain.push(S.SF_VALIDATION);
+    if (opts.keep === S.SF_HEAD_REVIEW || !r.skipSfHeadReview) chain.push(S.SF_HEAD_REVIEW);
+    chain.push(S.BUDGET_OFFICER_ROUTING, S.BUDGET_OFFICER_REVIEW);
+    return chain;
   }
   // An expense that isn't in the standard list has no line item owner,
   // Department Head or centralized department to review it yet - it goes
@@ -178,18 +183,28 @@ export function chainFor(r: ChainRequest, opts: { keep?: RequestStage } = {}): R
 const keepCurrent = (stage: RequestStage) => ({ keep: stage });
 
 /**
- * SBU Budget Upload Template: which SBU Finance stages to skip because the
- * requestor holds that role for the request's SBU - Finance Head skips both,
- * Finance Officer skips SBU Finance Validation only.
+ * SBU Budget Upload Template (Revenue included) and NPC: which SBU Finance
+ * stages to skip because the requestor holds that role for the request's SBU -
+ * Finance Head skips both, Finance Officer skips SBU Finance Validation only.
+ * NPC Corporate's validation belongs to its one named reviewer rather than the
+ * Corporate Finance Officers, so there it's that reviewer who skips it.
  */
-export async function sfSelfSkips(createdById: string, sbu: Sbu | null): Promise<{ skipSfValidation: boolean; skipSfHeadReview: boolean }> {
-  if (!sbu) return { skipSfValidation: false, skipSfHeadReview: false };
+export async function sfSelfSkips(
+  r: Pick<ChainRequest, "createdById" | "requestCategory" | "sbu" | "npcSbu">
+): Promise<{ skipSfValidation: boolean; skipSfHeadReview: boolean }> {
+  const applies = r.requestCategory === RequestCategory.REVENUE || r.requestCategory === RequestCategory.NPC || SBU_BATCH_CATEGORIES.includes(r.requestCategory);
+  const sbu = requestSbu(r);
+  if (!applies || !sbu) return { skipSfValidation: false, skipSfHeadReview: false };
   const roles = await prisma.sbuRoleAssignment.findMany({
-    where: { userId: createdById, sbu, roleType: { in: [RoleType.BU_FINANCE_OFFICER, RoleType.BU_FINANCE_HEAD] } },
+    where: { userId: r.createdById, sbu, roleType: { in: [RoleType.BU_FINANCE_OFFICER, RoleType.BU_FINANCE_HEAD] } },
     select: { roleType: true },
   });
-  const isHead = roles.some((r) => r.roleType === RoleType.BU_FINANCE_HEAD);
-  const isOfficer = roles.some((r) => r.roleType === RoleType.BU_FINANCE_OFFICER);
+  const isHead = roles.some((x) => x.roleType === RoleType.BU_FINANCE_HEAD);
+  let isOfficer = roles.some((x) => x.roleType === RoleType.BU_FINANCE_OFFICER);
+  if (isNpcCorporate(r.requestCategory, sbu)) {
+    const requestor = await prisma.user.findUnique({ where: { id: r.createdById }, select: { email: true } });
+    isOfficer = !!requestor && isNpcCorporateFinanceReviewer(requestor);
+  }
   return { skipSfValidation: isHead || isOfficer, skipSfHeadReview: isHead };
 }
 

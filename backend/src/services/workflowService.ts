@@ -1,4 +1,4 @@
-import { DueDateStage, RequestStage, ReviewDecisionType, type Sbu } from "@prisma/client";
+import { DueDateStage, RequestStage, ReviewDecisionType } from "@prisma/client";
 import { prisma } from "../prisma";
 import { HttpError } from "../httpError";
 import { computeDepartmentalCap } from "./budgetCalcService";
@@ -164,10 +164,8 @@ export async function submitRequest(requestId: string) {
     !isCustomGaeRequest(request) &&
     !!request.expenseLineItem &&
     (await prisma.roleAssignment.count({ where: { departmentId: request.expenseLineItem.ownerDepartmentId, roleType: "CENTRALIZED_DEPARTMENT_HEAD_2" } })) > 0;
-  // SBU Budget Upload Template: no approving your own upload (see sfSelfSkips).
-  const { skipSfValidation, skipSfHeadReview } = SBU_BATCH_CATEGORIES.includes(request.requestCategory)
-    ? await sfSelfSkips(request.createdById, request.sbu)
-    : { skipSfValidation: false, skipSfHeadReview: false };
+  // SBU Budget Upload Template and NPC: no approving your own request at the SBU Finance stages (see sfSelfSkips).
+  const { skipSfValidation, skipSfHeadReview } = await sfSelfSkips(request);
   const chainReq = { ...request, requiresCfoApproval, ownDeptInitiated, centralizedHead2Review, skipSfValidation, skipSfHeadReview };
   const chain = chainFor(chainReq);
   if (chain[0] === RequestStage.DEPT_HEAD_REVIEW && !request.departmentHeadId) {
@@ -526,7 +524,7 @@ export async function submitRevenueBatch(batchId: string) {
 
   // No approving your own upload: the SBU's Finance Officer skips BU Finance
   // Officer Review, its Finance Head skips both BU Finance stages.
-  const skips = await sfSelfSkips(rows[0].createdById, rows[0].sbu);
+  const skips = await sfSelfSkips(rows[0]);
   const firstStage = revenueStageOrder(skips)[0];
   await prisma.budgetRequest.updateMany({
     where: { bulkUploadBatchId: batchId },
@@ -654,9 +652,9 @@ export async function cancelRevenueBatch(batchId: string, userId: string) {
 // Runs at startup and whenever an SBU Finance role is assigned.
 export async function skipOwnSbuFinanceStagesForWaiting(): Promise<{ requestsMoved: number; revenueBatchesMoved: number }> {
   const skipsCache = new Map<string, Promise<{ skipSfValidation: boolean; skipSfHeadReview: boolean }>>();
-  const skipsFor = (createdById: string, sbu: Sbu | null) => {
-    const key = `${createdById}|${sbu}`;
-    if (!skipsCache.has(key)) skipsCache.set(key, sfSelfSkips(createdById, sbu));
+  const skipsFor = (r: Parameters<typeof sfSelfSkips>[0]) => {
+    const key = [r.createdById, r.requestCategory, r.sbu, r.npcSbu].join("|");
+    if (!skipsCache.has(key)) skipsCache.set(key, sfSelfSkips(r));
     return skipsCache.get(key)!;
   };
   const withSkips = <T extends { skipSfValidation: boolean; skipSfHeadReview: boolean }>(r: T, s: { skipSfValidation: boolean; skipSfHeadReview: boolean }) => ({
@@ -666,14 +664,14 @@ export async function skipOwnSbuFinanceStagesForWaiting(): Promise<{ requestsMov
   });
   const latestDecision = { orderBy: { timestamp: "desc" as const }, take: 1, select: { decision: true, stage: true, targetStage: true } };
 
-  // DOE, Commission, Cost of Sales, D&A, Interest Expense: one request each.
+  // DOE, Commission, Cost of Sales, D&A, Interest Expense, NPC: one request each.
   let requestsMoved = 0;
   const requests = await prisma.budgetRequest.findMany({
-    where: { status: "IN_REVIEW", requestCategory: { in: SBU_BATCH_CATEGORIES } },
+    where: { status: "IN_REVIEW", requestCategory: { in: [...SBU_BATCH_CATEGORIES, "NPC"] } },
     include: { expenseLineItem: true, reviewDecisions: latestDecision },
   });
   for (const r of requests) {
-    const updated = withSkips(r, await skipsFor(r.createdById, r.sbu));
+    const updated = withSkips(r, await skipsFor(r));
     if (updated.skipSfValidation === r.skipSfValidation && updated.skipSfHeadReview === r.skipSfHeadReview) continue;
     const last = r.reviewDecisions[0];
     const handledHere = !!last && ((last.decision === "REASSIGN" && last.stage === r.currentStage) || (last.decision === "RETURN" && last.targetStage === r.currentStage));
@@ -689,11 +687,11 @@ export async function skipOwnSbuFinanceStagesForWaiting(): Promise<{ requestsMov
   let revenueBatchesMoved = 0;
   const revenueRows = await prisma.budgetRequest.findMany({
     where: { status: "IN_REVIEW", requestCategory: "REVENUE", bulkUploadBatchId: { not: null } },
-    select: { bulkUploadBatchId: true, createdById: true, sbu: true, currentStage: true, skipSfValidation: true, skipSfHeadReview: true, reviewDecisions: latestDecision },
+    select: { bulkUploadBatchId: true, requestCategory: true, createdById: true, sbu: true, npcSbu: true, currentStage: true, skipSfValidation: true, skipSfHeadReview: true, reviewDecisions: latestDecision },
   });
   const firstRowOfBatch = new Map(revenueRows.map((r) => [r.bulkUploadBatchId!, r]));
   for (const [batchId, r] of firstRowOfBatch) {
-    const updated = withSkips(r, await skipsFor(r.createdById, r.sbu));
+    const updated = withSkips(r, await skipsFor(r));
     if (updated.skipSfValidation === r.skipSfValidation && updated.skipSfHeadReview === r.skipSfHeadReview) continue;
     // A Revenue return logs no target stage: it went back one stage from the one it was decided at.
     const last = r.reviewDecisions[0];
