@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, SBU_OPTIONS } from "../api/client";
@@ -24,8 +24,52 @@ interface SbuRequestLine {
   currentStage: string;
   createdAt: string;
   requestedBy: string;
+  // The upload this line came from (null for a line entered on its own).
+  uploadId: string | null;
   // The uploaded template this line came from - null when there's none, or this user may not open it.
   bulkUploadBatch: { id: string; sourceFileRef: string } | null;
+}
+// A row of the Requests table: a request entered on its own, or one upload
+// (its lines at one stage) shown as a single row with the lines behind it.
+type RequestRow = SbuRequestLine & { lines?: SbuRequestLine[] };
+
+const byCode = (a: SbuRequestLine, b: SbuRequestLine) => (a.budgetCode ?? "").localeCompare(b.budgetCode ?? "", undefined, { numeric: true });
+
+// One row per upload and stage, in the order its first line appears.
+function groupUploads(lines: SbuRequestLine[]): RequestRow[] {
+  const groups = new Map<string, SbuRequestLine[]>();
+  const out: (RequestRow | string)[] = [];
+  for (const l of lines) {
+    if (!l.uploadId) {
+      out.push(l);
+      continue;
+    }
+    const key = `${l.uploadId}|${l.currentStage}`;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+      out.push(key);
+    }
+    groups.get(key)!.push(l);
+  }
+  return out.map((item) => {
+    if (typeof item !== "string") return item;
+    const group = groups.get(item)!.sort(byCode);
+    if (group.length === 1) return group[0];
+    const codes = group.map((l) => l.budgetCode).filter(Boolean);
+    return {
+      ...group[0],
+      id: `upload:${item}`,
+      budgetCode: codes.length > 1 ? `${codes[0]} – ${codes[codes.length - 1]}` : (codes[0] ?? null),
+      costCenter: null,
+      costCenterName: null,
+      glAccount: null,
+      glAccountName: null,
+      lineItem: null,
+      proposedAmount: group.reduce((s, l) => s + l.proposedAmount, 0),
+      budgetCutAmount: group.reduce((s, l) => s + l.budgetCutAmount, 0),
+      lines: group,
+    };
+  });
 }
 interface SbuTotalsRequests {
   fiscalYear: number;
@@ -38,6 +82,7 @@ const peso = (n: number) => (n < 0 ? `(${Math.round(-n).toLocaleString()})` : Ma
 const SBU_LABELS = new Map<string, string>(SBU_OPTIONS.map((o) => [o.value, o.label]));
 const sbuLabel = (sbu: string | null) => (sbu ? SBU_LABELS.get(sbu) ?? sbu : "No SBU");
 const net = (r: SbuRequestLine) => r.proposedAmount - r.budgetCutAmount;
+const lineCount = (r: RequestRow) => `Upload Template (${r.lines!.length.toLocaleString()} CC-GL lines)`;
 const isApproved = (r: SbuRequestLine) => r.currentStage === "APPROVED";
 
 const STATUS_TABS = [
@@ -46,7 +91,8 @@ const STATUS_TABS = [
   { key: "approved", label: "Approved" },
 ];
 
-const COLUMNS: DataColumn<SbuRequestLine>[] = [
+// open / toggleOpen: which upload rows show their CC-GL lines.
+const columnsFor = (open: Set<string>, toggleOpen: (id: string) => void): DataColumn<RequestRow>[] => [
   { key: "sbu", label: "SBU", value: (r) => sbuLabel(r.sbu) },
   {
     key: "ticket",
@@ -64,13 +110,29 @@ const COLUMNS: DataColumn<SbuRequestLine>[] = [
     key: "budgetCode",
     label: "Budget Code",
     value: (r) => r.budgetCode,
-    render: (r) => (
-      <Link to={`/requests/${r.id}`} className="whitespace-nowrap font-medium text-emerald-800 hover:underline">
-        {r.budgetCode ?? "View"}
-      </Link>
-    ),
+    render: (r) =>
+      r.lines ? (
+        <span className="whitespace-nowrap font-medium text-slate-700">{r.budgetCode ?? "—"}</span>
+      ) : (
+        <Link to={`/requests/${r.id}`} className="whitespace-nowrap font-medium text-emerald-800 hover:underline">
+          {r.budgetCode ?? "View"}
+        </Link>
+      ),
   },
-  { key: "costCenter", label: "Cost Center", value: (r) => r.costCenter },
+  {
+    key: "costCenter",
+    label: "Cost Center",
+    value: (r) => (r.lines ? lineCount(r) : r.costCenter),
+    render: (r) =>
+      r.lines ? (
+        <button type="button" onClick={() => toggleOpen(r.id)} className="text-left font-medium text-emerald-800 hover:underline">
+          {lineCount(r)}
+          <span className="block text-xs font-normal text-emerald-700">{open.has(r.id) ? "▾ Hide lines" : "▸ Show lines"}</span>
+        </button>
+      ) : (
+        r.costCenter
+      ),
+  },
   { key: "costCenterName", label: "Cost Center Name", value: (r) => r.costCenterName },
   { key: "glAccount", label: "GL Account", value: (r) => r.glAccount },
   { key: "glAccountName", label: "GL Account Name", value: (r) => r.glAccountName ?? r.lineItem },
@@ -119,19 +181,28 @@ export function SbuTotalsRequestsPage() {
     const keys = [...new Set([...data.boardApproved.map((b) => b.sbu ?? ""), ...data.requests.map((r) => r.sbu ?? "")])].sort((a, b) => sbuLabel(a || null).localeCompare(sbuLabel(b || null)));
     return keys.map((key) => {
       const lines = data.requests.filter((r) => (r.sbu ?? "") === key);
+      const requestCount = groupUploads(lines).length;
       const sum = (list: SbuRequestLine[]) => list.reduce((s, r) => s + net(r), 0);
       const board = data.boardApproved.find((b) => (b.sbu ?? "") === key)?.amount ?? null;
       const approved = sum(lines.filter(isApproved));
       const proposed = sum(lines.filter((r) => !isApproved(r)));
-      return { key: key || "NONE", label: sbuLabel(key || null), board, approved, proposed, available: (board ?? 0) - approved - proposed, count: lines.length };
+      return { key: key || "NONE", label: sbuLabel(key || null), board, approved, proposed, available: (board ?? 0) - approved - proposed, count: requestCount };
     });
   }, [data]);
   const total = (pick: (s: (typeof summary)[number]) => number) => summary.reduce((s, r) => s + pick(r), 0);
 
   const rows = useMemo(
-    () => (data?.requests ?? []).filter((r) => (!sbu || (r.sbu ?? "NONE") === sbu) && (status === "review" ? !isApproved(r) : status === "approved" ? isApproved(r) : true)),
+    () => groupUploads((data?.requests ?? []).filter((r) => (!sbu || (r.sbu ?? "NONE") === sbu) && (status === "review" ? !isApproved(r) : status === "approved" ? isApproved(r) : true))),
     [data, sbu, status]
   );
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggleOpen = (id: string) =>
+    setOpen((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const statusLabel = STATUS_TABS.find((t) => t.key === status)?.label ?? STATUS_TABS[0].label;
   const shownSbu = sbu ? sbuLabel(sbu === "NONE" ? null : sbu) : null;
 
@@ -233,12 +304,13 @@ export function SbuTotalsRequestsPage() {
             <DataTable
               key={category}
               rows={rows}
-              columns={COLUMNS}
+              columns={columnsFor(open, toggleOpen)}
               rowKey={(r) => r.id}
               exportName={`${category} Requests ${fiscalYear}${shownSbu ? ` - ${shownSbu}` : ""}`}
               exportTitle={`${fiscalYear} ${label} — ${statusLabel}${shownSbu ? ` — ${shownSbu}` : ""}`}
               totals={["proposed", "cut", "net"]}
               emptyText="No requests to show."
+              expanded={(r) => (r.lines && open.has(r.id) ? <UploadLines lines={r.lines} /> : null)}
               toolbar={
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   {STATUS_TABS.map((t) => (
@@ -259,10 +331,48 @@ export function SbuTotalsRequestsPage() {
                 </div>
               }
             />
-            <p className="mt-2 text-[11px] leading-snug text-slate-500">Drafts, returned, disapproved and cancelled requests aren't counted. Each line of an uploaded template is its own request; lines with the same Ticket # came from the same upload. Click a Budget Code to open the request.</p>
+            <p className="mt-2 text-[11px] leading-snug text-slate-500">Drafts, returned, disapproved and cancelled requests aren't counted. Each uploaded template is one row; click Show lines to see its CC-GL lines. Click a Budget Code to open the request.</p>
           </section>
         </>
       )}
+    </div>
+  );
+}
+
+// The CC-GL lines behind one upload row.
+function UploadLines({ lines }: { lines: SbuRequestLine[] }) {
+  return (
+    <div className="max-h-96 overflow-auto rounded border border-slate-200 bg-white">
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-slate-50 text-left text-slate-600">
+          <tr>
+            <th className="px-2 py-1">Budget Code</th>
+            <th className="px-2 py-1">Cost Center</th>
+            <th className="px-2 py-1">Cost Center Name</th>
+            <th className="px-2 py-1">GL Account</th>
+            <th className="px-2 py-1">GL Account Name</th>
+            <th className="px-2 py-1 text-right">Proposed</th>
+            <th className="px-2 py-1 text-right">Net Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lines.map((l) => (
+            <tr key={l.id} className="border-t border-slate-100">
+              <td className="px-2 py-1">
+                <Link to={`/requests/${l.id}`} className="font-medium text-emerald-800 hover:underline">
+                  {l.budgetCode ?? "View"}
+                </Link>
+              </td>
+              <td className="px-2 py-1">{l.costCenter ?? "—"}</td>
+              <td className="px-2 py-1">{l.costCenterName ?? "—"}</td>
+              <td className="px-2 py-1">{l.glAccount ?? "—"}</td>
+              <td className="px-2 py-1">{l.glAccountName ?? l.lineItem ?? "—"}</td>
+              <td className="px-2 py-1 text-right tabular-nums">{peso(l.proposedAmount)}</td>
+              <td className="px-2 py-1 text-right tabular-nums">{peso(net(l))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

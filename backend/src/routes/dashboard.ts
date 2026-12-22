@@ -221,6 +221,8 @@ dashboardRouter.get(
           glAccountName: glAccount ? glName.get(glAccount) ?? null : null,
           lineItem: expenseLineItem?.name ?? null,
           requestedBy: createdBy.name,
+          // Which upload the line came from, so the page lists each upload as one row.
+          uploadId: bulkUploadBatch?.id ?? null,
           bulkUploadBatch: bulkUploadBatch && downloadable.has(bulkUploadBatch.id) ? { id: bulkUploadBatch.id, sourceFileRef: bulkUploadBatch.sourceFileRef } : null,
         };
       }),
