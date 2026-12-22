@@ -169,7 +169,7 @@ export function PendingFinalizationList({ requests, canEdit }: { requests: Budge
                         <td className="px-3 py-2 text-xs text-slate-600">{r.createdBy?.name ?? "—"}</td>
                         <td className="px-3 py-2 text-right tabular-nums">{money(r.proposedAmount)}</td>
                         <td className="px-3 py-2 text-right tabular-nums">
-                          {canEdit ? (
+                          {canEdit && !r.uploadLineIds ? (
                             <input
                               type="number"
                               aria-label={`Budget Cut: ${requestLineDisplay(r).name}${r.ticketNumber ? ` (${r.ticketNumber})` : ""}`}

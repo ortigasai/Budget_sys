@@ -360,6 +360,9 @@ export function RequestDetailPage() {
               <span className="font-medium text-slate-700">{request.nextStage ? (STAGE_LABELS[request.nextStage] ?? request.nextStage) : "Finalize & Upload"}</span>
               {(request.nextPendingReviewers ?? []).length > 0 && <span> — {request.nextPendingReviewers!.join(", ")}</span>}
             </div>
+            {(request.uploadLineCount ?? 0) > 1 && (
+              <div className="text-xs text-slate-500">This line is part of an upload template: approving or returning it applies to all {request.uploadLineCount!.toLocaleString()} of the template's CC-GL lines.</div>
+            )}
             <label className="block text-xs font-medium text-slate-600">Comment (required to return)</label>
             <textarea className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm" rows={2} value={decisionComment} onChange={(e) => setDecisionComment(e.target.value)} />
             {decisionError && <div className="text-red-700">{decisionError}</div>}

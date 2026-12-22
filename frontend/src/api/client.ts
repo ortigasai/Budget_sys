@@ -651,6 +651,12 @@ export interface BudgetRequest {
   bulkUploadBatch: { id: string; sourceFileRef: string } | null;
   // Only set by GET /budget-requests/:id.
   canDownloadSourceFile?: boolean;
+  // An SBU Budget upload reviewed as one template (Inbox, Review History,
+  // Budget Finalization): the row stands for all these lines, with their
+  // totals. GET /budget-requests/:id sets just the count, of the lines its
+  // review actions also move.
+  uploadLineIds?: string[];
+  uploadLineCount?: number;
 }
 
 const SBU_BATCH_CATEGORY_LABELS: Partial<Record<RequestCategory, string>> = {
@@ -668,7 +674,7 @@ const SBU_BATCH_CATEGORY_LABELS: Partial<Record<RequestCategory, string>> = {
 // directly instead (see backend's approvalChain.ts SBU_BATCH_CATEGORIES) -
 // this picks whichever is present so shared list/detail views don't need
 // their own null-check at every callsite.
-export function requestLineDisplay(r: Pick<BudgetRequest, "expenseLineItem" | "costCenter" | "glAccount" | "requestCategory" | "budgetCode">) {
+export function requestLineDisplay(r: Pick<BudgetRequest, "expenseLineItem" | "costCenter" | "glAccount" | "requestCategory" | "budgetCode" | "uploadLineIds">) {
   if (r.expenseLineItem) {
     return {
       name: r.expenseLineItem.name,
@@ -679,8 +685,9 @@ export function requestLineDisplay(r: Pick<BudgetRequest, "expenseLineItem" | "c
     };
   }
   const glCc = r.glAccount && r.costCenter ? `${r.glAccount} / ${r.costCenter}` : "—";
+  const lines = r.uploadLineIds?.length;
   return {
-    name: r.costCenter && r.glAccount ? `CC ${r.costCenter} / GL ${r.glAccount}` : "—",
+    name: lines ? `Upload Template (${lines.toLocaleString()} CC-GL line${lines === 1 ? "" : "s"})` : r.costCenter && r.glAccount ? `CC ${r.costCenter} / GL ${r.glAccount}` : "—",
     category: SBU_BATCH_CATEGORY_LABELS[r.requestCategory] ?? r.requestCategory,
     ownerDepartmentName: null as string | null,
     glCc,

@@ -348,6 +348,10 @@ export async function applyBudgetCut(requestId: string, userId: string, cutAmoun
   });
   requireStage(request.currentStage, RequestStage.BUDGET_OFFICER_REVIEW);
   await assertDueDateNotPassed(DueDateStage.BCA_AND_FINALIZATION);
+  // SBU uploads are finalized as uploaded: to change amounts, return the template.
+  if (request.bulkUploadBatchId && SBU_BATCH_CATEGORIES.includes(request.requestCategory) && cutAmount !== 0) {
+    throw new HttpError(400, "SBU Budget uploads take no budget cut - return the template to change its amounts.");
+  }
   if (cutAmount < 0 || cutAmount > Math.max(0, request.proposedAmount)) {
     throw new HttpError(400, "Budget cut must be between 0 and the proposed amount.");
   }

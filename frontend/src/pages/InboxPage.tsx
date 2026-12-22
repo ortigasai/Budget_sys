@@ -1143,6 +1143,7 @@ export function InboxPage() {
                       If you proceed, this moves to: <span className="font-medium text-slate-700">{nav.nextStage ? StageLabel(nav.nextStage) : "Finalize & Upload"}</span>
                       {(r.nextPendingReviewers ?? []).length > 0 && <span> — {r.nextPendingReviewers!.join(", ")}</span>}
                     </div>
+                    {r.uploadLineIds && <div className="text-xs text-slate-500">Approved as one template: every action here applies to all {r.uploadLineIds.length.toLocaleString()} CC-GL lines.</div>}
                     <DecisionHistoryList decisions={r.reviewDecisions} />
                     <label className="block text-xs font-medium text-slate-600">Comment (required to return)</label>
                     <textarea className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm" rows={2} value={comment} onChange={(e) => setComment(e.target.value)} />

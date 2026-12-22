@@ -34,6 +34,7 @@ import {
 } from "../services/workflowService";
 import { ACTIVE_STAGES, chainFor, nextStageAfter, previousStageBefore } from "../services/approvalChain";
 import { REVIEW_HISTORY_LIMIT } from "../lib/reviewHistory";
+import { collapseUploadLines, forWholeUpload, isSbuUploadLine, uploadLineIds } from "../lib/uploadTemplateGroups";
 
 export const budgetRequestsRouter = Router();
 
@@ -320,7 +321,9 @@ budgetRequestsRouter.post(
 budgetRequestsRouter.post(
   "/:id/cancel",
   asyncHandler(async (req, res) => {
-    const updated = await cancelRequest(req.params.id, req.user!, typeof req.body?.comment === "string" ? req.body.comment : undefined);
+    // An SBU upload line cancels its whole template (see lib/uploadTemplateGroups.ts).
+    const comment = typeof req.body?.comment === "string" ? req.body.comment : undefined;
+    const updated = await forWholeUpload(req.params.id, (id) => cancelRequest(id, req.user!, comment));
     res.json(updated);
   })
 );
@@ -354,7 +357,8 @@ budgetRequestsRouter.get(
       include: DETAIL_INCLUDE,
       orderBy: { updatedAt: "asc" },
     });
-    const acted = candidates.filter((r) => userCanAct(req.user!, r));
+    // An SBU upload is one row: approved as a template, not per CC-GL line.
+    const acted = collapseUploadLines(candidates.filter((r) => userCanAct(req.user!, r)));
     res.json(
       await Promise.all(
         acted.map(async (r) => {
@@ -386,9 +390,10 @@ budgetRequestsRouter.get(
         const mine = r.reviewDecisions.filter((d) => d.decidedById === req.user!.id);
         return { ...r, myDecision: mine[mine.length - 1] };
       })
-      .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime())
-      .slice(0, REVIEW_HISTORY_LIMIT);
-    res.json(withMyDecision);
+      .sort((a, b) => b.myDecision.timestamp.getTime() - a.myDecision.timestamp.getTime());
+    // One row per SBU upload, at its latest decision.
+    const rows = collapseUploadLines(withMyDecision, (r) => r.bulkUploadBatchId!).slice(0, REVIEW_HISTORY_LIMIT);
+    res.json(rows);
   })
 );
 
@@ -405,7 +410,8 @@ budgetRequestsRouter.get(
     // SBU Finance members only see their own SBU(s)' requests (their
     // Consolidated Board-Approved P&L compares against these).
     const scope = await finalizationViewScope(req.user!);
-    const requests = scope ? allRequests.filter((r) => inFinalizationScope(scope, r)) : allRequests;
+    // One row per SBU upload: finalized or returned as a template, with no budget cut.
+    const requests = collapseUploadLines(scope ? allRequests.filter((r) => inFinalizationScope(scope, r)) : allRequests);
     // The "Return…" dropdown's own stages - this category's chain, minus the
     // Budget Officer Review stage every one of these requests is already at.
     res.json(
@@ -812,6 +818,8 @@ budgetRequestsRouter.get(
       // Shows the "Download source file" link (an uploaded template's line).
       canDownloadSourceFile: !!batch && (await canAccessBulkUploadBatch(req.user!, batch)),
       pendingReviewers: await resolveBudgetRequestPendingReviewers(request),
+      // An SBU upload line: how many of its template's lines a review action here also moves.
+      uploadLineCount: isSbuUploadLine(request) ? (await uploadLineIds(request.id)).length : undefined,
       nextStage: nextStageAfter(request, request.currentStage),
       previousStage: previousStageBefore(request, request.currentStage),
       nextPendingReviewers: nextStageAfter(request, request.currentStage)
@@ -835,7 +843,7 @@ budgetRequestsRouter.post(
     const { decision, comment } = z
       .object({ decision: z.enum(["APPROVE", "RETURN_PREVIOUS", "RETURN_REQUESTOR"]), comment: z.string().optional() })
       .parse(req.body);
-    res.json(await decideRequest(req.params.id, req.user!, decision, comment));
+    res.json(await forWholeUpload(req.params.id, (id) => decideRequest(id, req.user!, decision, comment)));
   })
 );
 
@@ -852,9 +860,13 @@ budgetRequestsRouter.post(
     const { ids, comment } = z.object({ ids: z.array(z.string().min(1)).min(1), comment: z.string().optional() }).parse(req.body);
     const succeeded: string[] = [];
     const failed: { id: string; error: string }[] = [];
+    const done = new Set<string>();
     for (const id of ids) {
+      if (done.has(id)) continue;
       try {
-        await decideRequest(id, req.user!, "APPROVE", comment);
+        // A selected SBU upload is approved as a whole template.
+        for (const lineId of await uploadLineIds(id)) done.add(lineId);
+        await forWholeUpload(id, (lineId) => decideRequest(lineId, req.user!, "APPROVE", comment));
         succeeded.push(id);
       } catch (err) {
         failed.push({ id, error: err instanceof Error ? err.message : "Unknown error" });
@@ -911,7 +923,7 @@ budgetRequestsRouter.post(
   "/:id/reassign",
   asyncHandler(async (req, res) => {
     const { userId, comment } = z.object({ userId: z.string().min(1), comment: z.string().optional() }).parse(req.body);
-    res.json(await reassignRequest(req.params.id, req.user!, userId, comment));
+    res.json(await forWholeUpload(req.params.id, (id) => reassignRequest(id, req.user!, userId, comment)));
   })
 );
 
@@ -947,7 +959,7 @@ budgetRequestsRouter.post(
         reasonCodeId: z.string(),
       })
       .parse(req.body);
-    const updated = await returnAtStep5(req.params.id, req.user!.id, targetStage, reasonCodeId);
+    const updated = await forWholeUpload(req.params.id, (id) => returnAtStep5(id, req.user!.id, targetStage, reasonCodeId));
     res.json(updated);
   })
 );
@@ -956,7 +968,7 @@ budgetRequestsRouter.post(
   "/:id/finalize",
   requireRole(RoleType.BUDGET_OFFICER),
   asyncHandler(async (req, res) => {
-    const updated = await finalizeAtStep5(req.params.id, req.user!.id);
+    const updated = await forWholeUpload(req.params.id, (id) => finalizeAtStep5(id, req.user!.id));
     res.json(updated);
   })
 );
