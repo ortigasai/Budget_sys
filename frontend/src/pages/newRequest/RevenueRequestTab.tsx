@@ -320,7 +320,7 @@ export function RevenueRequestTab({ subtitle }: { subtitle: string }) {
           <SectionLabel>Quick Guide</SectionLabel>
           <ol className="list-decimal space-y-1.5 pl-5 text-xs text-slate-700">
             <li>Choose the SBU and the Company.</li>
-            <li>Download the template and fill in one row per Cost Center and GL Account, with the amount for each month.</li>
+            <li>Download the template and fill in one row per Cost Center and GL Account, with the amount for each month. Revenue can be negative, as in SAP, or positive — it's shown here as positive.</li>
             <li>Upload the completed template. The batch shows below once it's in.</li>
             <li>Check the rows, then Submit for Approval. Use Override File to replace the upload while it's still a draft.</li>
             <li>It goes to BU Finance, then the Budget Officer for final approval. Any rows that fail the Board-Approved Budget check are listed with the reason.</li>

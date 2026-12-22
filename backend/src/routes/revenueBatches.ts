@@ -13,7 +13,7 @@ import { HttpError } from "../httpError";
 import { assertSfSbu } from "../lib/groupScope";
 import { findRepeatedUploadLines } from "../lib/repeatedUploadLines";
 import { resolveBudgetRequestPendingReviewers } from "../lib/pendingReviewers";
-import { parseRevenueTemplate } from "../lib/revenueTemplate";
+import { parseRevenueTemplate, withPositiveRevenue } from "../lib/revenueTemplate";
 import { fetchCcGlOptions } from "../lib/pyBackendClient";
 import { nextTicketNumber } from "../lib/budgetCode";
 import { getFiscalCycle } from "../lib/fiscalCycle";
@@ -166,7 +166,7 @@ revenueBatchesRouter.post(
       throw new HttpError(400, "Unrecognized Company selection.");
     });
 
-    const parsed = await parseRevenueTemplate(req.file.buffer);
+    const parsed = withPositiveRevenue(await parseRevenueTemplate(req.file.buffer));
     const board = await requireBoardBudget(fiscalYear, sbu);
 
     const fileName = `${crypto.randomUUID()}-${req.file.originalname}`;
@@ -211,7 +211,7 @@ revenueBatchesRouter.post(
     if (!batch.sbu || !batch.companyId) throw new HttpError(500, "Batch is missing its SBU/Company.");
     const company = await prisma.company.findUniqueOrThrow({ where: { id: batch.companyId } });
 
-    const parsed = await parseRevenueTemplate(req.file.buffer);
+    const parsed = withPositiveRevenue(await parseRevenueTemplate(req.file.buffer));
     const board = await requireBoardBudget(batch.fiscalYear, batch.sbu);
 
     const fileName = `${crypto.randomUUID()}-${req.file.originalname}`;

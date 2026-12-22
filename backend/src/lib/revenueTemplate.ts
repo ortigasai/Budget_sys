@@ -27,6 +27,23 @@ export interface ParsedRevenueTemplate {
   grandTotal: number;
 }
 
+/**
+ * Revenue is a credit, so SAP shows it as negative; the Board-Approved
+ * figures and every total here are positive. A Revenue file that totals
+ * negative is in SAP's sign: all its amounts are reversed, so deductions in it
+ * (positive in SAP) still reduce the revenue. A file already in positive
+ * amounts is left alone. Revenue only - the expense templates share this
+ * parser, and a negative there is a real credit.
+ */
+export function withPositiveRevenue(parsed: ParsedRevenueTemplate): ParsedRevenueTemplate {
+  if (parsed.grandTotal >= 0) return parsed;
+  const reverse = (n: number) => (n === 0 ? 0 : -n);
+  return {
+    rows: parsed.rows.map((r) => ({ ...r, monthlyAmounts: r.monthlyAmounts.map(reverse), total: reverse(r.total) })),
+    grandTotal: reverse(parsed.grandTotal),
+  };
+}
+
 function cellNumber(cell: ExcelJS.Cell): number {
   const v = cell.value;
   if (v === null || v === undefined) return 0;
