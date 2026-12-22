@@ -204,8 +204,10 @@ export function BoardApprovedGrid({
   // Cells after the SBU columns: a Total across SBUs, or Total Approved and Proposed, Variance and % for one SBU.
   const trailingCells = (board: number, approved: number, subtotal: boolean) => {
     if (!measures) return showTotal ? <td className={totalCls}>{fmt(board)}</td> : null;
-    const variance = board - approved;
-    const pct = board === 0 ? null : (variance / board) * 100;
+    // A line compares absolute amounts, so a figure in either sign (e.g. Revenue
+    // as a credit) ties up; a subtotal is already a net of signed lines.
+    const variance = subtotal ? board - approved : Math.abs(board) - Math.abs(approved);
+    const pct = board === 0 ? null : (variance / Math.abs(board)) * 100;
     return (
       <>
         <td className={numCls}>{fmt(approved)}</td>

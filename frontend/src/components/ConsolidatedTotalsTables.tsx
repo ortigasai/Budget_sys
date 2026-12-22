@@ -68,7 +68,9 @@ export function approvedProposedLookup(requests: BudgetRequest[], finalized: Ent
   return (lineId, sbu) => {
     const line = INPUT_LINES.find((l) => l.id === lineId);
     if (!line || !line.columns.includes(sbu)) return 0;
-    return total.get(cellKey(line.category, sbu)) ?? 0;
+    // SBU uploads may be in either sign (e.g. Revenue as a credit); the P&L
+    // shows each line as an absolute amount, as its subtotals expect.
+    return Math.abs(total.get(cellKey(line.category, sbu)) ?? 0);
   };
 }
 
@@ -96,7 +98,8 @@ export function ConsolidatedTotalsTables({
     return board.get(cellKey(line.category, sbu)) ?? 0;
   };
   const totalValue = approvedProposedLookup(requests, finalized);
-  const varianceValue: Value = (lineId, sbu) => boardValue(lineId, sbu) - totalValue(lineId, sbu);
+  // Absolute amounts: a figure in either sign (e.g. Revenue as a credit) ties up.
+  const varianceValue: Value = (lineId, sbu) => Math.abs(boardValue(lineId, sbu)) - Math.abs(totalValue(lineId, sbu));
 
   const columns = columnsFor("ALL");
   const sections = [

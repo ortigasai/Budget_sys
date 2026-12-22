@@ -276,6 +276,9 @@ export async function buildBoardApprovedPageReport(query: BoardApprovedPageRepor
       select: { requestCategory: true, sbu: true, proposedAmount: true, budgetCutAmount: true },
     });
     for (const r of pending) add(r.requestCategory, r.sbu, r.proposedAmount - r.budgetCutAmount);
+    // SBU uploads may be in either sign (e.g. Revenue as a credit); the P&L
+    // shows each line as an absolute amount, as its subtotals expect.
+    for (const [k, v] of approved) approved.set(k, Math.abs(v));
 
     const lookup = (map: Map<string, number>): Value => (lineId, sbu) => {
       const line = lineOf(lineId);
@@ -283,7 +286,8 @@ export async function buildBoardApprovedPageReport(query: BoardApprovedPageRepor
     };
     const boardValue = lookup(board);
     const approvedValue = lookup(approved);
-    const varianceValue: Value = (id, s) => boardValue(id, s) - approvedValue(id, s);
+    // Absolute amounts: a figure in either sign (e.g. Revenue as a credit) ties up.
+    const varianceValue: Value = (id, s) => Math.abs(boardValue(id, s)) - Math.abs(approvedValue(id, s));
 
     const sheet = workbook.addWorksheet("Consolidated P&L");
     sheet.getColumn(1).width = 38;

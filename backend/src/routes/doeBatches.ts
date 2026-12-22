@@ -200,10 +200,11 @@ router.post(
     if (toSubmit.length === 0) {
       throw new HttpError(409, "This batch has already been submitted.");
     }
-    // Checked on the whole upload before any row moves - single lines may be
-    // zero or negative (see submitRequest).
-    if (rows.reduce((sum, r) => sum + r.proposedAmount, 0) <= 0) {
-      throw new HttpError(400, "The uploaded template's total amount must be greater than 0 to submit.");
+    // Checked on the whole upload before any row moves. Lines and the total
+    // may be negative or positive (see submitRequest); an upload of nothing
+    // but zeros has nothing to submit.
+    if (rows.every((r) => r.proposedAmount === 0)) {
+      throw new HttpError(400, "The uploaded template has no amounts to submit.");
     }
 
     // Each row travels DOE's normal review chain independently from here on

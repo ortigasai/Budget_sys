@@ -289,8 +289,9 @@ const TIE_UP_TOLERANCE = 1;
 // An SBU's Revenue is uploaded as one template per Company, so the
 // Board-Approved Budget is tied up against all of them together: every live
 // Revenue upload for the SBU and year, by anyone. boardVariance is that
-// combined total less the SBU's current Board-Approved Budget (0 when they
-// tie up), and null for a cancelled/rejected upload or an SBU with no
+// combined total less the SBU's current Board-Approved Budget, both as
+// absolute amounts so either sign ties up (0 when they tie up), and null
+// for a cancelled/rejected upload or an SBU with no
 // Board-Approved figure.
 async function sbuRevenueTieOut(fiscalYear: number, sbu: Sbu | null, boardAtUpload: number | null, status: string) {
   const none = { sbuTotalAmount: null, sbuUploadCount: 0, boardApprovedAmount: null, boardVariance: null };
@@ -304,7 +305,7 @@ async function sbuRevenueTieOut(fiscalYear: number, sbu: Sbu | null, boardAtUplo
   const sbuTotalAmount = sum._sum.proposedAmount ?? 0;
   const boardApprovedAmount = board?.amount ?? boardAtUpload;
   if (boardApprovedAmount === null) return { ...none, sbuTotalAmount, sbuUploadCount: uploads.length };
-  const diff = sbuTotalAmount - boardApprovedAmount;
+  const diff = Math.abs(sbuTotalAmount) - Math.abs(boardApprovedAmount);
   return { sbuTotalAmount, sbuUploadCount: uploads.length, boardApprovedAmount, boardVariance: Math.abs(diff) < TIE_UP_TOLERANCE ? 0 : diff };
 }
 

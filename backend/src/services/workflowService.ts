@@ -83,9 +83,9 @@ export async function submitRequest(requestId: string) {
   // An expense that isn't in the standard list only needs its name - it goes
   // to the Budget Officer, who sets it up (see approvalChain.ts's chainFor).
   const customGae = isCustomGaeRequest(request);
-  // A line of an uploaded SBU template may be zero or negative (an unused
-  // account, a credit): it's the upload's total that has to be greater than 0
-  // (checked by the batch Submit, doeBatches.ts) - same rule as Revenue.
+  // A line of an uploaded SBU template may be zero, negative or positive, and
+  // so may the upload's total (checked by the batch Submit, doeBatches.ts) -
+  // same rule as Revenue.
   const sbuUploadLine = !!request.bulkUploadBatchId && SBU_BATCH_CATEGORIES.includes(request.requestCategory);
   if (request.proposedAmount <= 0 && !customGae && !sbuUploadLine) {
     const { targetCalendarYear } = await getFiscalCycle();
@@ -525,9 +525,9 @@ export async function submitRevenueBatch(batchId: string) {
   requireUniformStage(rows, RequestStage.DRAFT);
   await assertDueDateNotPassed(DueDateStage.REQUEST_AND_AUTHORIZATION);
 
-  const totalAmount = rows.reduce((sum, r) => sum + r.proposedAmount, 0);
-  if (totalAmount <= 0) {
-    throw new HttpError(400, "The uploaded template's total amount must be greater than 0 to submit.");
+  // Amounts and the total may be negative or positive; an upload of nothing but zeros has nothing to submit.
+  if (rows.every((r) => r.proposedAmount === 0)) {
+    throw new HttpError(400, "The uploaded template has no amounts to submit.");
   }
 
   // No approving your own upload: the SBU's Finance Officer skips BU Finance

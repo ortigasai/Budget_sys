@@ -222,7 +222,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
                 </div>
                 <div className="mt-2 text-sm text-slate-600">
                   Board-Approved <span className="font-semibold text-slate-800">{boardApproved === null ? "not set" : peso(boardApproved)}</span>
-                  {boardApproved !== null && (() => { const variance = boardApproved - activeBatch.totalAmount; if (Math.abs(variance) < 1) return (<> · <span className="font-semibold text-emerald-700">Ties up</span></>); return (<> · Variance <span className={`font-semibold ${variance < 0 ? "text-red-700" : "text-emerald-700"}`}>{variance < 0 ? `over by ${peso(-variance)}` : `under by ${peso(variance)}`}</span></>); })()}
+                  {boardApproved !== null && (() => { const variance = Math.abs(boardApproved) - Math.abs(activeBatch.totalAmount); if (Math.abs(variance) < 1) return (<> · <span className="font-semibold text-emerald-700">Ties up</span></>); return (<> · Variance <span className={`font-semibold ${variance < 0 ? "text-red-700" : "text-emerald-700"}`}>{variance < 0 ? `over by ${peso(-variance)}` : `under by ${peso(variance)}`}</span></>); })()}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -338,7 +338,7 @@ export function SbuBatchUploadTab({ category, apiPath, subtitle, forecast = fals
           <SectionLabel>Quick Guide</SectionLabel>
           <ol className="list-decimal space-y-1.5 pl-5 text-xs text-slate-700">
             <li>Choose the SBU.</li>
-            <li>Download the template and fill in one row per Cost Center and GL Account, with the amount for each month.</li>
+            <li>Download the template and fill in one row per Cost Center and GL Account, with the amount for each month. Amounts and the total can be negative or positive; the Board-Approved variance compares them as absolute amounts.</li>
             <li>Upload the completed template. Once it's in, the batch shows below.</li>
             <li>Check the rows, then Submit for Approval. Use Override File to replace the upload while it's still a draft.</li>
             <li>Any rows that fail validation are listed with the reason.</li>

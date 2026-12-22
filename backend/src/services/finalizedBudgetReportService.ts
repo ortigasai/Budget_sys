@@ -164,7 +164,8 @@ export async function getFinalizedBudgetReport(filter: FinalizedBudgetReportFilt
       npcSbu,
       boardApprovedAmount,
       totalFinalizedAmount: total,
-      variance: boardApprovedAmount - total,
+      // Absolute amounts: a figure in either sign (e.g. Revenue as a credit) ties up.
+      variance: Math.abs(boardApprovedAmount) - Math.abs(total),
     };
   });
 
