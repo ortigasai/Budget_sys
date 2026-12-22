@@ -847,8 +847,9 @@ budgetRequestsRouter.post(
   })
 );
 
-// Inbox's "Approve Selected" - same single-request decideRequest as above,
-// called once per id, sequentially (an admin action, not a high-throughput
+// Inbox's actions on the selected requests (Approve, Return, Cancel,
+// Reassign) - the same single-request functions as their own routes, called
+// once per id, sequentially (an admin action, not a high-throughput
 // path - not worth the complexity of parallelizing writes that could race
 // each other). Every per-item check decideRequest already enforces (role
 // assignment, due dates, the GAE forecast-completeness gate, the
@@ -857,16 +858,33 @@ budgetRequestsRouter.post(
 budgetRequestsRouter.post(
   "/bulk-decision",
   asyncHandler(async (req, res) => {
-    const { ids, comment } = z.object({ ids: z.array(z.string().min(1)).min(1), comment: z.string().optional() }).parse(req.body);
+    const { ids, comment, action, assigneeId } = z
+      .object({
+        ids: z.array(z.string().min(1)).min(1),
+        comment: z.string().optional(),
+        action: z.enum(["APPROVE", "RETURN_PREVIOUS", "RETURN_REQUESTOR", "CANCEL", "REASSIGN"]).default("APPROVE"),
+        assigneeId: z.string().min(1).optional(),
+      })
+      .parse(req.body);
+    if (action === "REASSIGN" && !assigneeId) throw new HttpError(400, "Choose who to reassign the selected requests to.");
+    if ((action === "RETURN_PREVIOUS" || action === "RETURN_REQUESTOR") && !comment?.trim()) {
+      throw new HttpError(400, "A reason is required to return the selected requests.");
+    }
+    const act = (lineId: string) =>
+      action === "CANCEL"
+        ? cancelRequest(lineId, req.user!, comment)
+        : action === "REASSIGN"
+          ? reassignRequest(lineId, req.user!, assigneeId!, comment)
+          : decideRequest(lineId, req.user!, action, comment);
     const succeeded: string[] = [];
     const failed: { id: string; error: string }[] = [];
     const done = new Set<string>();
     for (const id of ids) {
       if (done.has(id)) continue;
       try {
-        // A selected SBU upload is approved as a whole template.
+        // A selected SBU upload is acted on as a whole template.
         for (const lineId of await uploadLineIds(id)) done.add(lineId);
-        await forWholeUpload(id, (lineId) => decideRequest(lineId, req.user!, "APPROVE", comment));
+        await forWholeUpload(id, act);
         succeeded.push(id);
       } catch (err) {
         failed.push({ id, error: err instanceof Error ? err.message : "Unknown error" });

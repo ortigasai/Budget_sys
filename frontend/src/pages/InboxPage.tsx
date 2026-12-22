@@ -962,6 +962,16 @@ const HISTORY_COLUMNS: DataColumn<HistoryEntry>[] = [
   { key: "currentStage", label: "Current Stage", value: (e) => e.currentStage, className: "text-xs text-slate-600" },
 ];
 
+// The Inbox's actions on the selected requests (POST /budget-requests/bulk-decision).
+type BulkAction = "APPROVE" | "RETURN_PREVIOUS" | "RETURN_REQUESTOR" | "CANCEL" | "REASSIGN";
+const BULK_ACTIONS: Record<BulkAction, { label: string; done: string; className: string }> = {
+  APPROVE: { label: "Approve Selected", done: "approved", className: "bg-emerald-700 text-white hover:bg-emerald-600" },
+  RETURN_PREVIOUS: { label: "Return to Previous Stage", done: "returned", className: "bg-amber-600 text-white hover:bg-amber-500" },
+  RETURN_REQUESTOR: { label: "Return to Requestor", done: "returned", className: "bg-red-600 text-white hover:bg-red-500" },
+  CANCEL: { label: "Cancel Tickets", done: "cancelled", className: "border border-red-300 bg-white text-red-700 hover:bg-red-50" },
+  REASSIGN: { label: "Reassign", done: "reassigned", className: "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100" },
+};
+
 export function InboxPage() {
   const queryClient = useQueryClient();
   const { data: requests = [], isLoading } = useQuery({
@@ -1013,17 +1023,40 @@ export function InboxPage() {
   // block) still runs per item - a failing one is reported, not silently
   // skipped or force-approved.
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [bulkResult, setBulkResult] = useState<{ succeeded: string[]; failed: { id: string; error: string }[] } | null>(null);
-  const bulkApprove = useMutation({
-    mutationFn: async () => (await api.post<{ succeeded: string[]; failed: { id: string; error: string }[] }>("/budget-requests/bulk-decision", { ids: Array.from(selected) })).data,
-    onSuccess: (data) => {
-      setBulkResult(data);
+  const [bulkResult, setBulkResult] = useState<{ action: BulkAction; succeeded: string[]; failed: { id: string; error: string }[] } | null>(null);
+  // Return / Cancel / Reassign on the selection first open a short panel for
+  // the comment (and who to reassign to); Approve goes straight through.
+  const [bulkMode, setBulkMode] = useState<Exclude<BulkAction, "APPROVE"> | null>(null);
+  const [bulkComment, setBulkComment] = useState("");
+  const [bulkAssignee, setBulkAssignee] = useState("");
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const bulkAct = useMutation({
+    mutationFn: async (action: BulkAction) =>
+      (
+        await api.post<{ succeeded: string[]; failed: { id: string; error: string }[] }>("/budget-requests/bulk-decision", {
+          ids: Array.from(selected),
+          action,
+          comment: action === "APPROVE" ? undefined : bulkComment.trim() || undefined,
+          assigneeId: action === "REASSIGN" ? bulkAssignee : undefined,
+        })
+      ).data,
+    onSuccess: (data, action) => {
+      setBulkResult({ action, ...data });
       setSelected(new Set());
+      setBulkMode(null);
+      setBulkComment("");
+      setBulkAssignee("");
+      setBulkError(null);
       queryClient.invalidateQueries({ queryKey: ["inbox"] });
       queryClient.invalidateQueries({ queryKey: ["reviewed-by-me"] });
       queryClient.invalidateQueries({ queryKey: ["my-requests"] });
     },
+    onError: (err: any) => setBulkError(err.response?.data?.error ?? "Action failed."),
   });
+  function openBulk(mode: Exclude<BulkAction, "APPROVE">) {
+    setBulkMode(bulkMode === mode ? null : mode);
+    setBulkError(null);
+  }
   function toggleSelected(id: string) {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -1048,10 +1081,14 @@ export function InboxPage() {
       <NewExpenseRequestsInboxSection />
       {bulkResult && (
         <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs">
-          <div className="mb-1 font-medium text-emerald-700">{bulkResult.succeeded.length} request(s) approved.</div>
+          <div className="mb-1 font-medium text-emerald-700">
+            {bulkResult.succeeded.length} request(s) {BULK_ACTIONS[bulkResult.action].done}.
+          </div>
           {bulkResult.failed.length > 0 && (
             <>
-              <div className="mb-1 font-medium text-red-700">{bulkResult.failed.length} couldn't be approved:</div>
+              <div className="mb-1 font-medium text-red-700">
+                {bulkResult.failed.length} couldn't be {BULK_ACTIONS[bulkResult.action].done}:
+              </div>
               <ul className="max-h-40 list-disc space-y-0.5 overflow-y-auto pl-4 text-red-700">
                 {bulkResult.failed.map((f) => {
                   const req = requests.find((r) => r.id === f.id);
@@ -1070,6 +1107,34 @@ export function InboxPage() {
         <div className="rounded-lg border border-dashed border-slate-300 bg-white/60 p-6 text-center text-sm text-slate-400">Nothing waiting on you right now.</div>
       ) : (
         <div className="space-y-3">
+          {bulkMode && selected.size > 0 && (
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-sm shadow-sm">
+              <div className="font-medium text-slate-700">
+                {BULK_ACTIONS[bulkMode].label}: {selected.size} selected request(s)
+              </div>
+              {bulkMode === "REASSIGN" && (
+                <div className="w-72">
+                  <label className="mb-1 block text-xs font-medium text-slate-500">Reassign their current stage to</label>
+                  <SearchableSelect placeholder="Search employees…" options={allUsers.filter((u) => u.isEmployee).map((u) => ({ value: u.id, label: u.name, sublabel: u.department?.name }))} value={bulkAssignee} onChange={setBulkAssignee} />
+                </div>
+              )}
+              <label className="block text-xs font-medium text-slate-600">Comment{bulkMode === "RETURN_PREVIOUS" || bulkMode === "RETURN_REQUESTOR" ? " (required to return)" : " (optional)"}</label>
+              <textarea className="w-full rounded border border-slate-300 px-2 py-1.5 text-sm" rows={2} value={bulkComment} onChange={(e) => setBulkComment(e.target.value)} />
+              {bulkError && <div className="text-red-700">{bulkError}</div>}
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => bulkAct.mutate(bulkMode)}
+                  disabled={bulkAct.isPending || (bulkMode === "REASSIGN" && !bulkAssignee) || ((bulkMode === "RETURN_PREVIOUS" || bulkMode === "RETURN_REQUESTOR") && !bulkComment.trim())}
+                  className={`rounded px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${BULK_ACTIONS[bulkMode].className}`}
+                >
+                  {bulkAct.isPending ? "Working…" : `Confirm: ${BULK_ACTIONS[bulkMode].label}`}
+                </button>
+                <button type="button" onClick={() => setBulkMode(null)} className="text-xs text-slate-500 hover:text-slate-700">
+                  Close
+                </button>
+              </div>
+            </div>
+          )}
           <DataTable
             rows={requests}
             columns={budgetRequestColumns}
@@ -1084,13 +1149,30 @@ export function InboxPage() {
                 {selected.size > 0 && (
                   <>
                     <button
-                      onClick={() => bulkApprove.mutate()}
-                      disabled={bulkApprove.isPending}
+                      onClick={() => bulkAct.mutate("APPROVE")}
+                      disabled={bulkAct.isPending}
                       className="rounded bg-emerald-700 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
                     >
-                      {bulkApprove.isPending ? "Approving…" : `Approve Selected (${selected.size})`}
+                      {bulkAct.isPending && bulkAct.variables === "APPROVE" ? "Approving…" : `Approve Selected (${selected.size})`}
                     </button>
-                    <button type="button" onClick={() => setSelected(new Set())} className="text-xs text-slate-500 hover:text-slate-700">
+                    {(["RETURN_PREVIOUS", "RETURN_REQUESTOR", "CANCEL", "REASSIGN"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        onClick={() => openBulk(mode)}
+                        disabled={bulkAct.isPending}
+                        className={`rounded px-3 py-1 text-xs font-medium disabled:opacity-50 ${bulkMode === mode ? "ring-2 ring-offset-1 ring-slate-400 " : ""}${BULK_ACTIONS[mode].className}`}
+                      >
+                        {BULK_ACTIONS[mode].label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelected(new Set());
+                        setBulkMode(null);
+                      }}
+                      className="text-xs text-slate-500 hover:text-slate-700"
+                    >
                       Clear selection
                     </button>
                   </>
@@ -1110,23 +1192,23 @@ export function InboxPage() {
                   />
                 );
               },
-              cell: (r) => <input type="checkbox" aria-label={`Select ${r.ticketNumber ?? "request"}`} checked={selected.has(r.id)} onChange={() => toggleSelected(r.id)} />,
-            }}
-            rowClassName={(r, i) => (expanded === r.id || selected.has(r.id) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : "")}
-            trailing={{
               cell: (r) => (
-                <button
-                  onClick={() => {
-                    setExpanded(expanded === r.id ? null : r.id);
-                    setComment("");
-                    setError(null);
-                  }}
-                  className="rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-100"
-                >
-                  {expanded === r.id ? "Close" : "Review"}
-                </button>
+                <div className="flex items-center gap-2">
+                  <input type="checkbox" aria-label={`Select ${r.ticketNumber ?? "request"}`} checked={selected.has(r.id)} onChange={() => toggleSelected(r.id)} />
+                  <button
+                    onClick={() => {
+                      setExpanded(expanded === r.id ? null : r.id);
+                      setComment("");
+                      setError(null);
+                    }}
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-100"
+                  >
+                    {expanded === r.id ? "Close" : "Review"}
+                  </button>
+                </div>
               ),
             }}
+            rowClassName={(r, i) => (expanded === r.id || selected.has(r.id) ? "bg-emerald-50/70" : i % 2 === 1 ? "bg-slate-50/60" : "")}
             expanded={(r) => {
             if (expanded !== r.id) return null;
             const nav = r as BudgetRequest & { nextStage?: string | null; previousStage?: string | null };
