@@ -102,8 +102,15 @@ function stageCounts(rows: BudgetRequest[]) {
 function openRequestIds(row: TopLevelRow): string[] {
   if (row.kind === "budget") return TERMINAL_STAGES.has(row.data.currentStage) ? [] : [row.id];
   if (row.kind === "sbu-upload") return row.rows.filter((r) => !TERMINAL_STAGES.has(r.currentStage)).map((r) => r.id);
+  // A Revenue upload is submitted or cancelled as a whole, and only while it's
+  // a draft (once submitted, a reviewer has to return it first).
+  if (row.kind === "revenue") return row.data.currentStage === "DRAFT" ? [revenueSelectionId(row.id)] : [];
   return [];
 }
+
+// A selected Revenue upload, told apart from budget request ids in the selection.
+const REVENUE_PREFIX = "revenue:";
+const revenueSelectionId = (batchId: string) => `${REVENUE_PREFIX}${batchId}`;
 
 function sbuUploadLabel(row: SbuUploadRow) {
   const n = row.rows.length;
@@ -390,18 +397,39 @@ export function MyRequestsPage() {
     []
   );
   const bulkMutation = useMutation({
-    mutationFn: async (action: "SUBMIT" | "CANCEL") => ({
-      action,
-      ...(await api.post<{ succeeded: string[]; failed: { id: string; error: string }[] }>("/budget-requests/bulk-action", { ids: selectedIds, action, approverId: action === "SUBMIT" && bulkApproverId ? bulkApproverId : undefined })).data,
-    }),
+    mutationFn: async (action: "SUBMIT" | "CANCEL") => {
+      const revenueIds = selectedIds.filter((id) => id.startsWith(REVENUE_PREFIX));
+      const requestIds = selectedIds.filter((id) => !id.startsWith(REVENUE_PREFIX));
+      const result = { action, succeeded: [] as string[], failed: [] as { id: string; error: string }[] };
+      if (requestIds.length > 0) {
+        const data = (await api.post<{ succeeded: string[]; failed: { id: string; error: string }[] }>("/budget-requests/bulk-action", { ids: requestIds, action, approverId: action === "SUBMIT" && bulkApproverId ? bulkApproverId : undefined })).data;
+        result.succeeded.push(...data.succeeded);
+        result.failed.push(...data.failed);
+      }
+      // Revenue uploads go through their own Submit / Cancel, one at a time.
+      for (const id of revenueIds) {
+        try {
+          await api.post(`/revenue-batches/${id.slice(REVENUE_PREFIX.length)}/${action === "SUBMIT" ? "submit" : "cancel"}`);
+          result.succeeded.push(id);
+        } catch (err: any) {
+          result.failed.push({ id, error: err.response?.data?.error ?? "Action failed." });
+        }
+      }
+      return result;
+    },
     onSuccess: (res) => {
       setBulkResult({ action: res.action, succeeded: res.succeeded.length, failed: res.failed });
       setSelected(new Set(res.failed.map((f) => f.id)));
       queryClient.invalidateQueries({ queryKey: ["my-requests"] });
+      queryClient.invalidateQueries({ queryKey: ["revenue-batches"] });
     },
     onError: (err: any) => setBulkResult({ action: "SUBMIT", succeeded: 0, failed: [{ id: "", error: err.response?.data?.error ?? "Action failed." }] }),
   });
   const requestLabel = (id: string) => {
+    if (id.startsWith(REVENUE_PREFIX)) {
+      const b = revenueBatches.find((x) => x.id === id.slice(REVENUE_PREFIX.length));
+      return b ? `Revenue — ${b.sbu} — ${b.company?.name ?? "—"}` : "Revenue upload";
+    }
     const r = budgetRequests.find((b) => b.id === id);
     return r ? `${r.ticketNumber ?? "—"} — ${requestLineDisplay(r).name}` : "";
   };
@@ -635,7 +663,7 @@ function RequestsSection({
                     {openRequestIds(row).length > 0 && (
                       <input
                         type="checkbox"
-                        aria-label={`Select ${row.kind === "budget" ? row.data.ticketNumber ?? "request" : row.kind === "sbu-upload" ? sbuUploadLabel(row) : "request"}`}
+                        aria-label={`Select ${row.kind === "budget" ? row.data.ticketNumber ?? "request" : row.kind === "sbu-upload" ? sbuUploadLabel(row) : row.kind === "revenue" ? `Revenue ${row.data.sbu} ${row.data.company?.name ?? ""}`.trim() : "request"}`}
                         checked={isRowSelected(row)}
                         onChange={() => setMany(openRequestIds(row), !isRowSelected(row))}
                       />
